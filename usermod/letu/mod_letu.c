@@ -237,7 +237,7 @@ static mp_obj_t letu_selftest(size_t n_args, const mp_obj_t *args)
     gpio_config(&io);
     int e_add = (int)gpio_isr_handler_add((gpio_num_t)pin, st_isr, NULL);
 
-    gpio_set_direction((gpio_num_t)pin, GPIO_MODE_OUTPUT);
+    gpio_set_direction((gpio_num_t)pin, GPIO_MODE_INPUT_OUTPUT);
     for (int i = 0; i < n; i++) {
         gpio_set_level((gpio_num_t)pin, 1);
         esp_rom_delay_us(600);
