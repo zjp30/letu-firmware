@@ -299,6 +299,8 @@ static void enc_isr_setup(void)
  */
 static bool s_shadow_on = false;
 
+static void enc_init_once(void);   /* 定义在后面 */
+
 static mp_obj_t letu_enc_shadow(mp_obj_t on_in)
 {
     if (mp_obj_get_int(on_in)) {
