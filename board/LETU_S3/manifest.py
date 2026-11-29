@@ -25,4 +25,5 @@ freeze("$(BOARD_DIR)/frozen", (
     "servo.py",
     "zlservo.py",
     "tcs34725.py",
+    "smd.py",
 ))

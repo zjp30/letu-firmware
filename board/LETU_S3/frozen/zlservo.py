@@ -75,6 +75,10 @@ class ZLServo:
         """任意无参数指令：cmd(3, 'PDST')"""
         return self._send("#%03d%s!" % (sid, code))
 
+    def set_limit(self, sid, code):
+        """限位设置，对应块的 PLIM 系列：set_limit(3, 'PDMN') / 'PDMX'"""
+        return self.cmd(sid, code)
+
     def close(self):
         if self.uart:
             try:
