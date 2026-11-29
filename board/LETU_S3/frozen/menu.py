@@ -563,7 +563,7 @@ def i2c_scan():
 
 # ---------------- 任务槽：一任务一个文件（/task/t1.py … t10.py） ----------------
 TASK_DIR = "/task"
-TASK_MAX = 10
+TASK_MAX = 12
 CUR_FILE = "/cur_task.txt"
 
 
