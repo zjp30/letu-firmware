@@ -541,6 +541,32 @@ class LetuEncoder:
         finally:
             _run12(0, 0)
 
+    # ==================== 编码器差速锁直行（由主循环反复调用） ====================
+    def EncoderPID_StraightControl(self, forward, targetSpeed, Kp, Ki, Kd):
+        # 原库这里是 static 变量，跨调用保留 -> 落到实例属性
+        I_LIMIT = 80
+        targetSpeed = int(_constrain(targetSpeed, 0, 100))
+
+        e1 = letu.enc(1)
+        e2 = letu.enc(2)
+        enc_error = (e1 - e2) if forward else (e2 - e1)
+
+        enc_P = enc_error
+        self._sc_I = int(_constrain(self._sc_I + enc_error, -I_LIMIT, I_LIMIT))
+        enc_D = enc_error - self._sc_errLast
+        self._sc_errLast = enc_error
+        enc_DIR = int(Kp * enc_P + Ki * self._sc_I + Kd * enc_D)
+
+        if forward:
+            leftSpeed = targetSpeed - enc_DIR
+            rightSpeed = targetSpeed + enc_DIR
+        else:
+            leftSpeed = -(targetSpeed + enc_DIR)
+            rightSpeed = -(targetSpeed - enc_DIR)
+
+        _run12(leftSpeed, rightSpeed)
+        time.sleep_ms(2)
+
     # ==================== 双光电巡线（编码器算距离） ====================
     def linefollower_twolight_byEncoder(self, speedMin, speedMax, Kp, Ki, Kd, distance):
         CM_PER_ENCODER = (self.wheelDiameter * _PI) / self.encoderPerRotation
