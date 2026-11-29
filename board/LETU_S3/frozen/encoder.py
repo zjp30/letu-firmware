@@ -37,7 +37,16 @@ def InitI2C(freq=400000):
 def InitGyro(invert=True, dlpf=0):
     """对应 Arduino 里的 mpu.begin()：0 成功 / -1 whoami 不对 / -2 i2c 不通"""
     InitI2C()
-    return letu.gyro_init(1 if invert else 0, dlpf)
+    r = letu.gyro_init(1 if invert else 0, dlpf)
+    # core0 的采样任务只在第一次访问编码器/光电时创建，这里主动触发一次，
+    # 否则紧接着读 gyro/acc 会拿到空快照（全 0）
+    try:
+        letu.enc4()
+        letu.light4()
+    except Exception:
+        pass
+    time.sleep_ms(20)
+    return r
 
 
 def SetFourWheel(on):
