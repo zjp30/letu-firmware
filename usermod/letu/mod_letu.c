@@ -183,15 +183,27 @@ static bool s_enc_ready = false;
 static int s_enc_dbg[3] = {0, 0, 0};   /* 0=install 返回码 1=A 通道 add 返回码 2=B 通道 add 返回码 */
 static volatile int32_t s_hits[8] = {0, 0, 0, 0, 0, 0, 0, 0};   /* 每个针脚的中断命中次数 */
 static int s_add_err[8] = {0, 0, 0, 0, 0, 0, 0, 0};             /* 每个针脚的 add 返回码 */
+static volatile uint8_t s_prev[4] = {0, 0, 0, 0};               /* 每个通道上一次的 (A<<1)|B 状态 */
+
+/* 标准四倍频状态表：下标 = (上一状态 << 2) | 当前状态 */
+static const int8_t QDEC[16] = {
+     0, -1,  1,  0,
+     1,  0,  0, -1,
+    -1,  0,  0,  1,
+     0,  1, -1,  0,
+};
 
 static void IRAM_ATTR enc_isr(void *arg)
 {
     int slot = (int)(intptr_t)arg;          /* slot = 通道 * 2 + 相位(0=A,1=B) */
     int idx = slot >> 1;
     s_hits[slot]++;
-    int a = gpio_get_level(ENC_A[idx]);
-    int b = gpio_get_level(ENC_B[idx]);
-    s_enc[idx] += ((a == b) ? 1 : -1) * s_enc_sign[idx];
+    uint8_t now = (uint8_t)((gpio_get_level(ENC_A[idx]) << 1) | gpio_get_level(ENC_B[idx]));
+    uint8_t prev = s_prev[idx];
+    if (now != prev) {
+        s_enc[idx] += QDEC[(prev << 2) | now] * s_enc_sign[idx];
+        s_prev[idx] = now;
+    }
 }
 
 static void enc_init_once(void)
@@ -214,6 +226,7 @@ static void enc_init_once(void)
         int eb = (int)gpio_isr_handler_add(ENC_B[i], enc_isr, (void *)(intptr_t)(i * 2 + 1));
         s_add_err[i * 2] = ea;
         s_add_err[i * 2 + 1] = eb;
+        s_prev[i] = (uint8_t)((gpio_get_level(ENC_A[i]) << 1) | gpio_get_level(ENC_B[i]));
         if (i == 0) { s_enc_dbg[1] = ea; s_enc_dbg[2] = eb; }
     }
 }
