@@ -187,17 +187,35 @@ static int s_add_err[8] = {0, 0, 0, 0, 0, 0, 0, 0};             /* 每个针脚�
 static volatile uint8_t s_prev[4] = {0, 0, 0, 0};               /* 每个通道上一次的 (A<<1)|B 状态 */
 
 /* ---------------- PCNT 硬件正交解码（首选方案，和 Arduino attachFullQuad 等价） ----------------
- * 用 legacy driver/pcnt.h（MicroPython 自带的 machine.PCNT 也是这套），避免与新驱动冲突。
+ * 用法和原 Arduino 的 ESP32Encoder 完全一致：legacy driver/pcnt.h + H_LIM/L_LIM 溢出中断。
  * 每单元两个通道：A 边沿 + B 电平、B 边沿 + A 电平 → 硬件四倍频。
- * 读的时候按 int16 差分累加，计数范围不受 ±32767 限制。
+ * 硬件在到达 ±32767 时不会自动回绕，必须靠中断把整段限值加进软件累加器并清零，
+ * 这样读多读少都不会丢数（这正是原库 esp32encoder_pcnt_intr_handler 的做法）。
  */
 static int s_pcnt_err[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
 static bool s_pcnt_ok = false;
-static int16_t s_pcnt_last[4] = {0, 0, 0, 0};
-static int64_t s_pcnt_total[4] = {0, 0, 0, 0};
+static volatile int64_t s_pcnt_base[4] = {0, 0, 0, 0};   /* 溢出中断累加值 */
+#define PCNT_H_LIM_V  32767
+#define PCNT_L_LIM_V  (-32768)
+
+static void IRAM_ATTR letu_pcnt_isr(void *arg)
+{
+    int idx = (int)(intptr_t)arg;
+    uint32_t st = 0;
+    if (pcnt_get_event_status((pcnt_unit_t)idx, &st) != ESP_OK) return;
+    if (st & ((uint32_t)1 << PCNT_EVT_H_LIM)) {
+        s_pcnt_base[idx] += PCNT_H_LIM_V;
+        pcnt_counter_clear((pcnt_unit_t)idx);
+    } else if (st & ((uint32_t)1 << PCNT_EVT_L_LIM)) {
+        s_pcnt_base[idx] += PCNT_L_LIM_V;
+        pcnt_counter_clear((pcnt_unit_t)idx);
+    }
+}
 
 static bool pcnt_setup(void)
 {
+    pcnt_isr_service_install(0);   /* 已装过返回 ESP_ERR_INVALID_STATE，忽略 */
+
     for (int i = 0; i < ENC_N; i++) {
         pcnt_unit_t u = (pcnt_unit_t)i;
         /* 内部上拉，和原库 useInternalWeakPullResistors = up 一致 */
@@ -214,8 +232,8 @@ static bool pcnt_setup(void)
             .unit    = u,
             .channel = PCNT_CHANNEL_0,
         };
-        c0.counter_h_lim = 32767;
-        c0.counter_l_lim = -32768;
+        c0.counter_h_lim = PCNT_H_LIM_V;
+        c0.counter_l_lim = PCNT_L_LIM_V;
         esp_err_t e = pcnt_unit_config(&c0);
         if (e != ESP_OK) { s_pcnt_err[i] = (int)e; return false; }
 
@@ -232,30 +250,28 @@ static bool pcnt_setup(void)
         pcnt_set_filter_value(u, 100);
         pcnt_filter_enable(u);
 
+        pcnt_event_enable(u, PCNT_EVT_H_LIM);
+        pcnt_event_enable(u, PCNT_EVT_L_LIM);
+        if (pcnt_isr_handler_add(u, letu_pcnt_isr, (void *)(intptr_t)i) != ESP_OK) {
+            s_pcnt_err[i] = -1;
+            return false;
+        }
+
         pcnt_counter_pause(u);
         pcnt_counter_clear(u);
         pcnt_counter_resume(u);
         s_pcnt_err[i] = 0;
-        s_pcnt_last[i] = 0;
-        s_pcnt_total[i] = 0;
+        s_pcnt_base[i] = 0;
     }
     return true;
 }
 
-/* 读硬件计数器并做回绕补偿后累加到 64 位
- * 硬件是 16 位有符号计数器，到 +32767/-32768 会回绕，直接做 int16 相减会把一整圈算成 ±1，
- * 所以先按 int32 算差值，超出 ±32767 的按 65536 修正（两次读取之间不会超过 65536 计数即可）。
- */
+/* 读：中断累加值 + 当前 16 位计数器 */
 static int64_t pcnt_read(int idx)
 {
     int16_t v = 0;
     pcnt_get_counter_value((pcnt_unit_t)idx, &v);
-    int32_t delta = (int32_t)v - (int32_t)s_pcnt_last[idx];
-    if (delta > 32767) delta -= 65536;
-    else if (delta < -32768) delta += 65536;
-    s_pcnt_total[idx] += delta;
-    s_pcnt_last[idx] = v;
-    return s_pcnt_total[idx];
+    return s_pcnt_base[idx] + (int64_t)v;
 }
 
 /* 标准四倍频状态表：下标 = (上一状态 << 2) | 当前状态 */
@@ -430,8 +446,7 @@ static mp_obj_t letu_enc_reset(size_t n_args, const mp_obj_t *args)
             if (s_pcnt_ok) {
                 pcnt_counter_pause((pcnt_unit_t)i);
                 pcnt_counter_clear((pcnt_unit_t)i);
-                s_pcnt_last[i] = 0;
-                s_pcnt_total[i] = 0;
+                s_pcnt_base[i] = 0;
                 pcnt_counter_resume((pcnt_unit_t)i);
             }
         }
@@ -442,8 +457,7 @@ static mp_obj_t letu_enc_reset(size_t n_args, const mp_obj_t *args)
         if (s_pcnt_ok) {
             pcnt_counter_pause((pcnt_unit_t)(no - 1));
             pcnt_counter_clear((pcnt_unit_t)(no - 1));
-            s_pcnt_last[no - 1] = 0;
-            s_pcnt_total[no - 1] = 0;
+            s_pcnt_base[no - 1] = 0;
             pcnt_counter_resume((pcnt_unit_t)(no - 1));
         }
     }
