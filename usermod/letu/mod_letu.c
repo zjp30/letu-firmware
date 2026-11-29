@@ -10,6 +10,7 @@
 #include "driver/pcnt.h"
 #include "esp_attr.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -252,8 +253,9 @@ static bool pcnt_setup(void)
 
         pcnt_event_enable(u, PCNT_EVT_H_LIM);
         pcnt_event_enable(u, PCNT_EVT_L_LIM);
-        if (pcnt_isr_handler_add(u, letu_pcnt_isr, (void *)(intptr_t)i) != ESP_OK) {
-            s_pcnt_err[i] = -1;
+        esp_err_t e_isr = pcnt_isr_handler_add(u, letu_pcnt_isr, (void *)(intptr_t)i);
+        if (e_isr != ESP_OK) {
+            s_pcnt_err[i] = (int)e_isr;
             return false;
         }
 
@@ -475,6 +477,157 @@ static mp_obj_t letu_enc_sign_set(mp_obj_t no_in, mp_obj_t s_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(letu_enc_sign_obj, letu_enc_sign_set);
 
+/* ---------------- 光电传感器 ADC（对应 LetuMotorRun::GetLightVal / GetLightVal_B） ----------------
+ * A 组 GPIO1/2/3/4 = ADC1_CH0..3；B 组 GPIO17/18/19/20 = ADC2_CH6..9。
+ * ADC2 与 WiFi 共用，adc_oneshot 驱动内部走 esp_adc 仲裁，在这里直接读即可。
+ * 输出就是原库 GetLightVal 里的“加权滤波后的原始值”（未做 0..100 归一化，
+ * 归一化要用 EEPROM 里的黑白标定，交给 Python 层做，保持和原库一样的口径）。
+ */
+#include "esp_adc/adc_oneshot.h"
+
+static adc_oneshot_unit_handle_t s_adc1 = NULL;
+static adc_oneshot_unit_handle_t s_adc2 = NULL;
+static int s_adc_err[2] = {0x7fffffff, 0x7fffffff};
+static int s_adc_cfg[2][10];      /* 通道是否已经配置过 */
+static bool s_adc_ready = false;
+
+static const int SENSOR_PIN_A[4] = {1, 2, 3, 4};
+static const int SENSOR_PIN_B[4] = {17, 18, 19, 20};
+
+/* 引脚 -> (unit, channel)：S3 上 ADC1 是 GPIO1..10 -> CH0..9，ADC2 是 GPIO11..20 -> CH0..9 */
+static bool sensor_map(int group, int id, adc_unit_t *unit, adc_channel_t *ch)
+{
+    if (id < 0 || id > 3) return false;
+    int pin = (group == 1) ? SENSOR_PIN_B[id] : SENSOR_PIN_A[id];
+    if (pin >= 1 && pin <= 10) {
+        *unit = ADC_UNIT_1;
+        *ch = (adc_channel_t)(pin - 1);
+        return true;
+    }
+    if (pin >= 11 && pin <= 20) {
+        *unit = ADC_UNIT_2;
+        *ch = (adc_channel_t)(pin - 11);
+        return true;
+    }
+    return false;
+}
+
+static void adc_init_once(void)
+{
+    if (s_adc_ready) return;
+    s_adc_ready = true;
+    adc_oneshot_unit_init_cfg_t c1 = {
+        .unit_id  = ADC_UNIT_1,
+        .clk_src  = ADC_RTC_CLK_SRC_DEFAULT,
+        .ulp_mode = ADC_ULP_MODE_DISABLE,
+    };
+    s_adc_err[0] = (int)adc_oneshot_new_unit(&c1, &s_adc1);
+    adc_oneshot_unit_init_cfg_t c2 = c1;
+    c2.unit_id = ADC_UNIT_2;
+    s_adc_err[1] = (int)adc_oneshot_new_unit(&c2, &s_adc2);
+}
+
+/* 单次原始采样，失败返回 -1 */
+static int adc_raw(int group, int id)
+{
+    adc_init_once();
+    adc_unit_t unit;
+    adc_channel_t ch;
+    if (!sensor_map(group, id, &unit, &ch)) return -1;
+    adc_oneshot_unit_handle_t h = (unit == ADC_UNIT_1) ? s_adc1 : s_adc2;
+    if (h == NULL) return -1;
+
+    int u = (unit == ADC_UNIT_1) ? 0 : 1;
+    int c = (int)ch;
+    if (c < 0 || c > 9) return -1;
+    if (!s_adc_cfg[u][c]) {
+        adc_oneshot_chan_cfg_t cc = {
+            .atten    = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_12,
+        };
+        if (adc_oneshot_config_channel(h, ch, &cc) != ESP_OK) return -1;
+        s_adc_cfg[u][c] = 1;
+    }
+    int raw = 0;
+    if (adc_oneshot_read(h, ch, &raw) != ESP_OK) return -1;
+    return raw;
+}
+
+/* letu.adc(id, [group]) -> 原库 GetLightVal 的加权值（11 次采样，排序后取中间 5 个按 0.1/0.2/0.4/0.2/0.1 加权）
+ * group 0=A 组（默认），1=B 组；id 0..3
+ */
+static mp_obj_t letu_adc(size_t n_args, const mp_obj_t *args)
+{
+    if (n_args < 1) mp_raise_ValueError(MP_ERROR_TEXT("adc(id, group=0)"));
+    int id = (int)mp_obj_get_int(args[0]);
+    int group = (n_args > 1) ? (int)mp_obj_get_int(args[1]) : 0;
+    if (id < 0 || id > 3) mp_raise_ValueError(MP_ERROR_TEXT("id 0..3"));
+
+    int vals[11];
+    for (int i = 0; i < 11; i++) {
+        int v = adc_raw(group, id);
+        if (v < 0) return mp_obj_new_int(-1);
+        vals[i] = v;
+    }
+    /* 冒泡排序（11 个元素，和原库一致） */
+    for (int i = 0; i < 10; i++)
+        for (int j = 0; j < 10 - i; j++)
+            if (vals[j] > vals[j + 1]) { int t = vals[j]; vals[j] = vals[j + 1]; vals[j + 1] = t; }
+
+    const float w[5] = {0.1f, 0.2f, 0.4f, 0.2f, 0.1f};
+    float acc = 0.0f;
+    for (int i = 0; i < 5; i++) acc += (float)vals[3 + i] * w[i];
+    return mp_obj_new_int((mp_int_t)(acc + 0.5f));
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_adc_obj, 1, 2, letu_adc);
+
+/* letu.adc_err() -> (adc1_err, adc2_err) */
+static mp_obj_t letu_adc_err(void)
+{
+    adc_init_once();
+    mp_obj_t r[2] = { mp_obj_new_int(s_adc_err[0]), mp_obj_new_int(s_adc_err[1]) };
+    return mp_obj_new_tuple(2, r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_adc_err_obj, letu_adc_err);
+
+/* ---------------- 蜂鸣器（对应 LetuMotorRun::MC_SPEAKER，2700Hz 方波） ----------------
+ * 不用 LEDC（会和电机 PWM 抢通道 0），纯 GPIO 翻转。
+ * letu.beep([ms=100, times=1, freq=2700])
+ */
+static mp_obj_t letu_beep(size_t n_args, const mp_obj_t *args)
+{
+    int ms    = n_args > 0 ? (int)mp_obj_get_int(args[0]) : 100;
+    int times = n_args > 1 ? (int)mp_obj_get_int(args[1]) : 1;
+    int freq  = n_args > 2 ? (int)mp_obj_get_int(args[2]) : 2700;
+    if (ms < 1) ms = 1;
+    if (times < 1) times = 1;
+    if (freq < 100) freq = 100;
+
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << 45,
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+
+    uint32_t half = (uint32_t)(500000 / freq);   /* us */
+    for (int k = 0; k < times; k++) {
+        int64_t t_end = esp_timer_get_time() + (int64_t)ms * 1000;
+        while (esp_timer_get_time() < t_end) {
+            gpio_set_level((gpio_num_t)45, 1);
+            esp_rom_delay_us(half);
+            gpio_set_level((gpio_num_t)45, 0);
+            esp_rom_delay_us(half);
+        }
+        if (k != times - 1) vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    gpio_set_level((gpio_num_t)45, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_beep_obj, 0, 3, letu_beep);
+
 /* ---------------- 长按 D46 中断运行中的 Python 任务 ----------------
  * 纯 Python 打不断正在跑的循环（Pin.irq 里 raise、micropython.schedule 里 raise
  * 都只是打印异常，循环照跑），正确入口是 mp_sched_keyboard_interrupt()：
@@ -553,6 +706,9 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
     { MP_ROM_QSTR(MP_QSTR_encdbg),      MP_ROM_PTR(&letu_encdbg_obj) },
     { MP_ROM_QSTR(MP_QSTR_encinfo),     MP_ROM_PTR(&letu_encinfo_obj) },
+    { MP_ROM_QSTR(MP_QSTR_adc),         MP_ROM_PTR(&letu_adc_obj) },
+    { MP_ROM_QSTR(MP_QSTR_adc_err),     MP_ROM_PTR(&letu_adc_err_obj) },
+    { MP_ROM_QSTR(MP_QSTR_beep),        MP_ROM_PTR(&letu_beep_obj) },
     { MP_ROM_QSTR(MP_QSTR_selftest),    MP_ROM_PTR(&letu_selftest_obj) },
     { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },   /* 原库口径：每圈 1040 计数 */
     { MP_ROM_QSTR(MP_QSTR_M1),       MP_ROM_INT(1) },
