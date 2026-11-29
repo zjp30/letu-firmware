@@ -211,8 +211,8 @@ static bool pcnt_setup(void)
             .hctrl_mode = PCNT_MODE_REVERSE,
             .pos_mode   = PCNT_COUNT_INC,
             .neg_mode   = PCNT_COUNT_DEC,
-            .counter_unit = u,
-            .counter_chan = PCNT_CHANNEL_0,
+            .unit    = u,
+            .channel = PCNT_CHANNEL_0,
         };
         c0.counter_h_lim = 32767;
         c0.counter_l_lim = -32768;
@@ -224,7 +224,7 @@ static bool pcnt_setup(void)
         c1.ctrl_gpio_num  = ENC_A[i];
         c1.pos_mode = PCNT_COUNT_DEC;
         c1.neg_mode = PCNT_COUNT_INC;
-        c1.counter_chan = PCNT_CHANNEL_1;
+        c1.channel = PCNT_CHANNEL_1;
         e = pcnt_unit_config(&c1);
         if (e != ESP_OK) { s_pcnt_err[i] = (int)e; return false; }
 
