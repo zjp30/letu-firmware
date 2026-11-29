@@ -67,6 +67,7 @@ _ACK_MSG = {
 
 _uart = None
 _last_ack = None
+_last_tx = b""
 
 
 # ---------------- 底层 ----------------
@@ -112,12 +113,15 @@ def _build(addr, func, data=b""):
 
 
 def _send(addr, func, data=b"", pad=False):
+    global _last_tx
     if _uart is None:
         return False
     if pad:                          # 位置模式：校验和之前多一个 0x00
         data = bytes(data) + b"\x00"
+    frame = _build(addr, func, data)
     try:
-        _uart.write(_build(addr, func, data))
+        _uart.write(frame)
+        _last_tx = frame
         return True
     except Exception:
         return False
@@ -229,6 +233,15 @@ def smd_motor_enable(addr, en):
 
 
 # ---------------- 应答 ----------------
+def _strip_echo(buf):
+    """MS2548 是自收发半双工，RX 会先收到自己刚发出去的那一帧（回声）。
+    这里把开头的回声剥掉，只留驱动器真正的应答；剥完为空说明驱动器没应答。"""
+    n = len(_last_tx)
+    if n and len(buf) >= n and bytes(buf[:n]) == _last_tx:
+        return bytes(buf[n:])
+    return bytes(buf)
+
+
 def _parse(buf):
     """返回 (addr, func, err, data) 或 None"""
     if len(buf) < 5:
@@ -267,6 +280,10 @@ def handle_ack(over_time=50):
         time.sleep_ms(1)
 
     print("  -> 收到回传: " + " ".join("%02X" % b for b in buf))
+    buf = _strip_echo(buf)
+    if not buf:
+        print("  -> [超时] 只收到自己发出去的回声，驱动器没有应答")
+        return 2
     f = _parse(buf)
     if f is None:
         print("  -> 帧解析失败（帧头/帧尾/校验和不对）")
