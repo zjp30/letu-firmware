@@ -781,7 +781,7 @@ def _boot_display():
     注意：这个 port 的 I2C 对象没有 deinit()，重建 = 直接再构造一个。
     返回 (i2c, attempt, cost_ms)"""
     t0 = time.ticks_ms()
-    time.sleep_ms(400)                 # 等 3.3V 爬升 + OLED 内部 POR 完成
+    time.sleep_ms(120)                 # 面板上电稳定（软复位兜底，不用死等）
     i2c = None
     attempt = 0
     for attempt in range(1, 31):
@@ -825,6 +825,11 @@ def run():
     time.sleep_ms(30)
     try:
         _seq = sh1106._CMD_INIT_SH1106 if OLED_CTRL == "sh1106" else sh1106._CMD_INIT_SSD1306
+        if OLED_CTRL == "sh1106":
+            # 0xE2 = SH1106 软件复位：让面板状态机重跑一次内部 POR。
+            # 断电久置后上电偶发黑屏，靠这条比单纯延时可靠。
+            oled._cmd(0xE2)
+            time.sleep_ms(80)
         for _c in _seq:
             oled._cmd(_c)
         time.sleep_ms(20)
