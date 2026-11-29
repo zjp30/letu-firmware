@@ -26,4 +26,11 @@ freeze("$(BOARD_DIR)/frozen", (
     "zlservo.py",
     "tcs34725.py",
     "smd.py",
+    "codexpad.py",
+    # —— 米思齐 Python 积木用的兼容层（Arduino 侧库在 Python 没有等价物的那几块）——
+    "u8g2.py",        # u8g2 的 OLED 文本 API（firstPage/nextPage/drawUTF8/setCursor/print）
+    "menutask.py",    # MenuTask 菜单任务 API
+    "onebutton.py",   # OneButton 回调
+    "letu4.py",       # 遗留积木的明确提示，避免 NameError 中断程序
+    "letu_ui.py",     # Python 版「屏幕显示文字 / 任务」积木的运行时
 ))
