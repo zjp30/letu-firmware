@@ -57,13 +57,9 @@ def motorControl(motorNo, speed):
     letu.motor(motorNo, speed)
 
 
-# ---------------- 蜂鸣器 / LED ----------------
+# ---------------- 蜂鸣器 ----------------
 def MC_SPEAKER(msec=100, times=1):
     letu.beep(msec, times)
-
-
-def MC_LED(nums=1):
-    letu.blink(42, nums, 200)
 
 
 # ---------------- 光电 ----------------
