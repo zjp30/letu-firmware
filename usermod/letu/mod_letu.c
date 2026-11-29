@@ -178,7 +178,7 @@ static const int ENC_A[4] = {13, 15, 36, 40};
 static const int ENC_B[4] = {14, 16, 35, 39};
 
 static volatile int32_t s_enc[4] = {0, 0, 0, 0};
-static int8_t s_enc_sign[4] = {-1, 1, -1, 1};
+static int8_t s_enc_sign[4] = {1, 1, 1, 1};   /* 实测：四路“电机正转”都得到正计数，默认全 +1，可运行时用 enc_sign() 纠正 */
 static bool s_enc_ready = false;
 static int s_enc_dbg[3] = {0, 0, 0};   /* 0=install 返回码 1=A 通道 add 返回码 2=B 通道 add 返回码 */
 static volatile int32_t s_hits[8] = {0, 0, 0, 0, 0, 0, 0, 0};   /* 每个针脚的中断命中次数 */
