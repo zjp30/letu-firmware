@@ -11,6 +11,7 @@
 #
 import time
 import machine
+import os
 from machine import I2C, Pin
 
 import sh1106
@@ -742,6 +743,70 @@ def task_info():
     return g
 
 
+def _blog(msg):
+    """把冷启动过程写进 /bootlog.txt（只追加，超过 4KB 就重来），断电重启后能查。"""
+    try:
+        try:
+            if os.stat("/bootlog.txt")[6] > 4096:
+                os.remove("/bootlog.txt")
+        except OSError:
+            pass
+        with open("/bootlog.txt", "a") as f:
+            f.write("%d %s\n" % (time.ticks_ms(), msg))
+    except Exception:
+        pass
+
+
+def _bus_recover():
+    """从设备（OLED/MPU）在冷上电时可能把 SDA 拉死，用 9 个 SCL 脉冲把它放出来，再补一个 STOP。"""
+    scl = Pin(I2C_SCL, Pin.OPEN_DRAIN, value=1)
+    sda = Pin(I2C_SDA, Pin.OPEN_DRAIN, value=1)
+    time.sleep_us(50)
+    for _ in range(9):
+        scl.value(0)
+        time.sleep_us(5)
+        scl.value(1)
+        time.sleep_us(5)
+    sda.value(0)
+    time.sleep_us(5)
+    scl.value(1)
+    time.sleep_us(5)
+    sda.value(1)
+    time.sleep_us(5)
+
+
+def _boot_display():
+    """冷上电加固：等电源稳定 -> 反复扫 0x3C（每 4 次做一次总线恢复并重建 I2C）。
+    "断电放一会再上电屏幕不亮、按复位才好" 就是这一层要解决的。
+    注意：这个 port 的 I2C 对象没有 deinit()，重建 = 直接再构造一个。
+    返回 (i2c, attempt, cost_ms)"""
+    t0 = time.ticks_ms()
+    time.sleep_ms(400)                 # 等 3.3V 爬升 + OLED 内部 POR 完成
+    i2c = None
+    attempt = 0
+    for attempt in range(1, 31):
+        try:
+            if i2c is None:
+                i2c = I2C(0, scl=Pin(I2C_SCL), sda=Pin(I2C_SDA), freq=400000)
+            if OLED_ADDR in i2c.scan():
+                break
+        except Exception:
+            i2c = None
+        if attempt % 4 == 0:           # 每 4 次：位操作把卡住的 SDA 放开，再重建总线
+            try:
+                _bus_recover()
+            except Exception:
+                pass
+            i2c = None
+        time.sleep_ms(50)
+    cost = time.ticks_diff(time.ticks_ms(), t0)
+    _blog("oled attempt=%d cost=%dms ok=%s" % (attempt, cost, i2c is not None))
+    if i2c is None:
+        # 实在扫不到也返回一个对象，后面画图不至于抛异常（屏幕本来就是黑）
+        i2c = I2C(0, scl=Pin(I2C_SCL), sda=Pin(I2C_SDA), freq=400000)
+    return i2c, attempt, cost
+
+
 def make_home():
     """一级菜单：顶部标题栏 LetuRobot + 右侧蓝牙状态，下面四宫格（四项一屏，不翻页）。"""
     return GridView([
@@ -754,12 +819,22 @@ def make_home():
 
 def run():
     global oled, i2c, KEYS
-    i2c = I2C(0, scl=Pin(I2C_SCL), sda=Pin(I2C_SDA), freq=400000)
+    i2c, _att, _cost = _boot_display()
     oled = sh1106.SH1106(i2c, addr=OLED_ADDR, font=True, ctrl=OLED_CTRL)
+    # 冷上电时面板可能没吃到第一遍初始化命令，隔一下再补一遍（重复发无害）
+    time.sleep_ms(30)
+    try:
+        _seq = sh1106._CMD_INIT_SH1106 if OLED_CTRL == "sh1106" else sh1106._CMD_INIT_SSD1306
+        for _c in _seq:
+            oled._cmd(_c)
+        time.sleep_ms(20)
+    except Exception:
+        pass
     load_vol()                       # 恢复上次的音量档
     beep_off()
-    print("[menu] %s %s @%s 汉字源=%s 音量=%s" % (VER, OLED_CTRL, hex(OLED_ADDR),
-                                                  "cn_font" if sh1106._CN else "HZK12", VOL_NAMES[VOL]))
+    print("[menu] %s %s @%s 汉字源=%s 音量=%s oled尝试=%d/%dms" % (VER, OLED_CTRL, hex(OLED_ADDR),
+                                                  "cn_font" if sh1106._CN else "HZK12", VOL_NAMES[VOL],
+                                                  _att, _cost))
     k = Keys()
     KEYS = k
 
