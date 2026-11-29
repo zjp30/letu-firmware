@@ -7,7 +7,7 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
-#include "driver/pulse_cnt.h"
+#include "driver/pcnt.h"
 #include "esp_attr.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
@@ -187,50 +187,70 @@ static int s_add_err[8] = {0, 0, 0, 0, 0, 0, 0, 0};             /* 每个针脚�
 static volatile uint8_t s_prev[4] = {0, 0, 0, 0};               /* 每个通道上一次的 (A<<1)|B 状态 */
 
 /* ---------------- PCNT 硬件正交解码（首选方案，和 Arduino attachFullQuad 等价） ----------------
- * 4 个 PCNT 单元各接一对 A/B，硬件四倍频，CPU 零负担，自带毛刺滤波。
+ * 用 legacy driver/pcnt.h（MicroPython 自带的 machine.PCNT 也是这套），避免与新驱动冲突。
+ * 每单元两个通道：A 边沿 + B 电平、B 边沿 + A 电平 → 硬件四倍频。
+ * 读的时候按 int16 差分累加，计数范围不受 ±32767 限制。
  */
-static pcnt_unit_handle_t s_pu[4] = {NULL, NULL, NULL, NULL};
 static int s_pcnt_err[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
 static bool s_pcnt_ok = false;
+static int16_t s_pcnt_last[4] = {0, 0, 0, 0};
+static int64_t s_pcnt_total[4] = {0, 0, 0, 0};
 
 static bool pcnt_setup(void)
 {
-    bool all_ok = true;
     for (int i = 0; i < ENC_N; i++) {
-        pcnt_unit_config_t uc = {
-            .high_limit = 32000,
-            .low_limit  = -32000,
+        pcnt_unit_t u = (pcnt_unit_t)i;
+        /* 内部上拉，和原库 useInternalWeakPullResistors = up 一致 */
+        gpio_set_pull_mode((gpio_num_t)ENC_A[i], GPIO_PULLUP_ONLY);
+        gpio_set_pull_mode((gpio_num_t)ENC_B[i], GPIO_PULLUP_ONLY);
+
+        pcnt_config_t c0 = {
+            .pulse_gpio_num = ENC_A[i],
+            .ctrl_gpio_num  = ENC_B[i],
+            .lctrl_mode = PCNT_MODE_KEEP,
+            .hctrl_mode = PCNT_MODE_REVERSE,
+            .pos_mode   = PCNT_COUNT_INC,
+            .neg_mode   = PCNT_COUNT_DEC,
+            .counter_unit = u,
+            .counter_chan = PCNT_CHANNEL_0,
         };
-        uc.flags.accum_count = 1;              /* 硬件累加，越过限值也不丢数 */
-        esp_err_t e = pcnt_new_unit(&uc, &s_pu[i]);
-        s_pcnt_err[i] = (int)e;
-        if (e != ESP_OK) { all_ok = false; continue; }
+        c0.counter_h_lim = 32767;
+        c0.counter_l_lim = -32768;
+        esp_err_t e = pcnt_unit_config(&c0);
+        if (e != ESP_OK) { s_pcnt_err[i] = (int)e; return false; }
 
-        pcnt_glitch_filter_config_t gc = { .max_glitch_ns = 1000 };
-        pcnt_unit_set_glitch_filter(s_pu[i], &gc);
+        pcnt_config_t c1 = c0;
+        c1.pulse_gpio_num = ENC_B[i];
+        c1.ctrl_gpio_num  = ENC_A[i];
+        c1.pos_mode = PCNT_COUNT_DEC;
+        c1.neg_mode = PCNT_COUNT_INC;
+        c1.counter_chan = PCNT_CHANNEL_1;
+        e = pcnt_unit_config(&c1);
+        if (e != ESP_OK) { s_pcnt_err[i] = (int)e; return false; }
 
-        pcnt_channel_handle_t ca = NULL, cb = NULL;
-        pcnt_chan_config_t cca = {
-            .edge_gpio_num  = ENC_A[i],
-            .level_gpio_num = ENC_B[i],
-        };
-        if (pcnt_new_channel(s_pu[i], &cca, &ca) != ESP_OK) { all_ok = false; continue; }
-        pcnt_channel_set_edge_action(ca, PCNT_CHANNEL_EDGE_ACTION_DECREASE, PCNT_CHANNEL_EDGE_ACTION_INCREASE);
-        pcnt_channel_set_level_action(ca, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+        /* 1us 级毛刺滤波（APB 80MHz，100 个周期 ≈ 1.25us） */
+        pcnt_set_filter_value(u, 100);
+        pcnt_filter_enable(u);
 
-        pcnt_chan_config_t ccb = {
-            .edge_gpio_num  = ENC_B[i],
-            .level_gpio_num = ENC_A[i],
-        };
-        if (pcnt_new_channel(s_pu[i], &ccb, &cb) != ESP_OK) { all_ok = false; continue; }
-        pcnt_channel_set_edge_action(cb, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_DECREASE);
-        pcnt_channel_set_level_action(cb, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
-
-        pcnt_unit_enable(s_pu[i]);
-        pcnt_unit_clear_count(s_pu[i]);
-        pcnt_unit_start(s_pu[i]);
+        pcnt_counter_pause(u);
+        pcnt_counter_clear(u);
+        pcnt_counter_resume(u);
+        s_pcnt_err[i] = 0;
+        s_pcnt_last[i] = 0;
+        s_pcnt_total[i] = 0;
     }
-    return all_ok;
+    return true;
+}
+
+/* 读硬件计数器并做 int16 差分累加，返回 64 位累计值 */
+static int64_t pcnt_read(int idx)
+{
+    int16_t v = 0;
+    pcnt_get_counter_value((pcnt_unit_t)idx, &v);
+    int16_t delta = (int16_t)(v - s_pcnt_last[idx]);
+    s_pcnt_total[idx] += delta;
+    s_pcnt_last[idx] = v;
+    return s_pcnt_total[idx];
 }
 
 /* 标准四倍频状态表：下标 = (上一状态 << 2) | 当前状态 */
@@ -363,9 +383,7 @@ static mp_obj_t letu_enc(mp_obj_t no_in)
     enc_init_once();
     int32_t v;
     if (s_pcnt_ok) {
-        int c = 0;
-        pcnt_unit_get_count(s_pu[no - 1], &c);
-        v = (int32_t)c;
+        v = (int32_t)pcnt_read(no - 1);
     } else {
         v = s_enc[no - 1];
     }
@@ -381,9 +399,7 @@ static mp_obj_t letu_enc_raw(mp_obj_t no_in)
     enc_init_once();
     int32_t v;
     if (s_pcnt_ok) {
-        int c = 0;
-        pcnt_unit_get_count(s_pu[no - 1], &c);
-        v = (int32_t)c;
+        v = (int32_t)pcnt_read(no - 1);
     } else {
         v = s_enc[no - 1];
     }
@@ -406,13 +422,25 @@ static mp_obj_t letu_enc_reset(size_t n_args, const mp_obj_t *args)
     if (n_args == 0) {
         for (int i = 0; i < ENC_N; i++) {
             s_enc[i] = 0;
-            if (s_pcnt_ok) pcnt_unit_clear_count(s_pu[i]);
+            if (s_pcnt_ok) {
+                pcnt_counter_pause((pcnt_unit_t)i);
+                pcnt_counter_clear((pcnt_unit_t)i);
+                s_pcnt_last[i] = 0;
+                s_pcnt_total[i] = 0;
+                pcnt_counter_resume((pcnt_unit_t)i);
+            }
         }
     } else {
         int no = (int)mp_obj_get_int(args[0]);
         if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
         s_enc[no - 1] = 0;
-        if (s_pcnt_ok) pcnt_unit_clear_count(s_pu[no - 1]);
+        if (s_pcnt_ok) {
+            pcnt_counter_pause((pcnt_unit_t)(no - 1));
+            pcnt_counter_clear((pcnt_unit_t)(no - 1));
+            s_pcnt_last[no - 1] = 0;
+            s_pcnt_total[no - 1] = 0;
+            pcnt_counter_resume((pcnt_unit_t)(no - 1));
+        }
     }
     return mp_const_none;
 }
