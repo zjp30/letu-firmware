@@ -9,11 +9,35 @@
 #   1) 原库 motorRun12 只驱动 M1/M2（两驱口径）。四轮麦轮车要让 PID 走直线/转向生效，
 #      把 SetFourWheel(1) 打开即可，默认 0 = 原库行为。
 #   2) encoder.updateGyro() 在 Python 侧是空操作：陀螺仪已经在 core0 每 5ms 更新。
+#
+# 陀螺仪相关函数（gyroPidStraight / gyroPID_TurnAngle / IMU_StraightControl 等）
+# 上电后要先调用一次 encoder.InitGyro()，等价于 Arduino 的 mpu.begin()。
 import letu, time, math, machine, follower, motorrun
 
 _PI = 3.14159265358979
 
 _four_wheel = 0
+_i2c = None
+
+
+def InitI2C(freq=400000):
+    """拿到 I2C0（SDA=8 / SCL=9，和 OLED 共用）。
+    C 层的陀螺仪是借用 Python 这边装好的 I2C 驱动，所以必须有一个活着的对象持有总线，
+    否则 gyro_init 会返回 -2（259 = 驱动没装）。"""
+    global _i2c
+    if _i2c is not None:
+        return _i2c
+    try:
+        _i2c = machine.I2C(0, scl=machine.Pin(9), sda=machine.Pin(8), freq=freq)
+    except Exception:
+        _i2c = None          # 已经有别的对象（比如 menu.py）占着 I2C0，直接用
+    return _i2c
+
+
+def InitGyro(invert=True, dlpf=0):
+    """对应 Arduino 里的 mpu.begin()：0 成功 / -1 whoami 不对 / -2 i2c 不通"""
+    InitI2C()
+    return letu.gyro_init(1 if invert else 0, dlpf)
 
 
 def SetFourWheel(on):
