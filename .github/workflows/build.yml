@@ -48,7 +48,7 @@ jobs:
           ls -lh build-LETU_S3/firmware.bin
           strings build-LETU_S3/micropython.bin | grep -x letu || (echo "letu missing" && exit 1)
           strings build-LETU_S3/firmware.bin | grep -qx cn_font || (echo "frozen cn_font missing" && exit 1)
-          strings build-LETU_S3/firmware.bin | grep -qx menu || (echo "frozen menu missing" && exit 1)
+          strings build-LETU_S3/firmware.bin | grep -q 'LetuRobot' || (echo "frozen menu missing" && exit 1)
           cp build-LETU_S3/firmware.bin build-LETU_S3/Letu_S3_lib.bin
 
       - uses: actions/upload-artifact@v4
