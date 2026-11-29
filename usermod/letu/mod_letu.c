@@ -8,6 +8,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_attr.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -179,6 +180,7 @@ static const int ENC_B[4] = {14, 16, 35, 39};
 static volatile int32_t s_enc[4] = {0, 0, 0, 0};
 static int8_t s_enc_sign[4] = {-1, 1, -1, 1};
 static bool s_enc_ready = false;
+static int s_enc_dbg[3] = {0, 0, 0};   /* 0=install 返回码 1=A 通道 add 返回码 2=B 通道 add 返回码 */
 
 static void IRAM_ATTR enc_isr(void *arg)
 {
@@ -193,7 +195,7 @@ static void enc_init_once(void)
     if (s_enc_ready) return;
     s_enc_ready = true;
 
-    gpio_install_isr_service(0);        /* 已经装过会返回 ESP_ERR_INVALID_STATE，忽略 */
+    s_enc_dbg[0] = (int)gpio_install_isr_service(0);   /* 已经装过会返回 ESP_ERR_INVALID_STATE，忽略 */
 
     for (int i = 0; i < ENC_N; i++) {
         gpio_config_t io = {
@@ -204,10 +206,62 @@ static void enc_init_once(void)
             .intr_type    = GPIO_INTR_ANYEDGE,
         };
         gpio_config(&io);
-        gpio_isr_handler_add(ENC_A[i], enc_isr, (void *)(intptr_t)i);
-        gpio_isr_handler_add(ENC_B[i], enc_isr, (void *)(intptr_t)i);
+        int ea = (int)gpio_isr_handler_add(ENC_A[i], enc_isr, (void *)(intptr_t)i);
+        int eb = (int)gpio_isr_handler_add(ENC_B[i], enc_isr, (void *)(intptr_t)i);
+        if (i == 0) { s_enc_dbg[1] = ea; s_enc_dbg[2] = eb; }
     }
 }
+
+/* ---------------- 自检：把某个空闲引脚做成输出自己翻转，用同一套 GPIO ISR 数边沿 ----------------
+ * letu.selftest(pin=45, n=100) -> (install_err, add_err, isr_cnt)，期望 isr_cnt == 2*n
+ */
+static volatile int32_t s_st_cnt = 0;
+static void IRAM_ATTR st_isr(void *arg) { (void)arg; s_st_cnt++; }
+
+static mp_obj_t letu_selftest(size_t n_args, const mp_obj_t *args)
+{
+    int pin = n_args > 0 ? (int)mp_obj_get_int(args[0]) : 45;
+    int n = n_args > 1 ? (int)mp_obj_get_int(args[1]) : 100;
+    if (n < 1 || n > 2000) mp_raise_ValueError(MP_ERROR_TEXT("n 1..2000"));
+
+    s_st_cnt = 0;
+    int e_install = (int)gpio_install_isr_service(0);
+
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << pin),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_ANYEDGE,
+    };
+    gpio_config(&io);
+    int e_add = (int)gpio_isr_handler_add((gpio_num_t)pin, st_isr, NULL);
+
+    gpio_set_direction((gpio_num_t)pin, GPIO_MODE_OUTPUT);
+    for (int i = 0; i < n; i++) {
+        gpio_set_level((gpio_num_t)pin, 1);
+        esp_rom_delay_us(600);
+        gpio_set_level((gpio_num_t)pin, 0);
+        esp_rom_delay_us(600);
+    }
+    gpio_set_direction((gpio_num_t)pin, GPIO_MODE_INPUT);
+    gpio_isr_handler_remove((gpio_num_t)pin);
+
+    mp_obj_t r[3] = { mp_obj_new_int(e_install), mp_obj_new_int(e_add), mp_obj_new_int((mp_int_t)s_st_cnt) };
+    return mp_obj_new_tuple(3, r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_selftest_obj, 0, 2, letu_selftest);
+
+/* letu.encdbg() -> (install_err, addA_err, addB_err) */
+static mp_obj_t letu_encdbg(void)
+{
+    enc_init_once();
+    mp_obj_t r[3] = {
+        mp_obj_new_int(s_enc_dbg[0]), mp_obj_new_int(s_enc_dbg[1]), mp_obj_new_int(s_enc_dbg[2]),
+    };
+    return mp_obj_new_tuple(3, r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_encdbg_obj, letu_encdbg);
 
 /* letu.enc(no) -> 累计计数（1..4，可正可负） */
 static mp_obj_t letu_enc(mp_obj_t no_in)
@@ -318,6 +372,8 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_enc),         MP_ROM_PTR(&letu_enc_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_reset),   MP_ROM_PTR(&letu_enc_reset_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
+    { MP_ROM_QSTR(MP_QSTR_encdbg),      MP_ROM_PTR(&letu_encdbg_obj) },
+    { MP_ROM_QSTR(MP_QSTR_selftest),    MP_ROM_PTR(&letu_selftest_obj) },
     { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },   /* 原库口径：每圈 1040 计数 */
     { MP_ROM_QSTR(MP_QSTR_M1),       MP_ROM_INT(1) },
     { MP_ROM_QSTR(MP_QSTR_M2),       MP_ROM_INT(2) },
