@@ -25,6 +25,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if __has_include("freertos/idf_additions.h")
+#include "freertos/idf_additions.h"   // IDF 5.1+：xTaskCreatePinnedToCore 在这里
+#endif
 
 /* ---------------- 板级参数 ---------------- */
 #define PWM_FREQ_HZ     1000        // 与 Arduino analogWrite 默认一致
