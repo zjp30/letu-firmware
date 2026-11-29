@@ -61,15 +61,16 @@ def GetFourWheel():
 
 
 def _run12(l, r):
+    """(左, 右) 逻辑速度 → 四路电机。
+    这辆车右侧电机是镜像安装：M2/M4 逻辑正 = 物理倒，所以右轮必须取反。
+    （实测：M1M3 正 / M2M4 负 = 前进；四路同号 = 原地自转 +263°/0.8s）"""
     l = int(l)
     r = int(r)
+    letu.motor(1, l)
+    letu.motor(2, -r)
     if _four_wheel:
-        letu.motor(1, l)
         letu.motor(3, l)
-        letu.motor(2, r)
-        letu.motor(4, r)
-    else:
-        motorrun.motorRun12(l, r)
+        letu.motor(4, -r)
 
 
 def _constrain(v, lo, hi):

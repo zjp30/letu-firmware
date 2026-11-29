@@ -46,6 +46,14 @@ def _constrain(v, lo, hi):
     return v
 
 
+def _out4(m1, m2, m3, m4):
+    """下发四路电机。这台车右侧 M2/M4 是镜像安装，逻辑正 = 物理倒，必须取反。
+    实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转。"""
+    letu.motor(1, int(m1))
+    letu.motor(2, -int(m2))
+    letu.motor(3, int(m3))
+    letu.motor(4, -int(m4))
+
 class MecanumWheel:
     # ---- 常量，和 C++ 头文件一致 ----
     DEADZONE = 15
@@ -166,10 +174,7 @@ class MecanumWheel:
 
     def move(self):
         self.calculateMotorSpeeds()
-        letu.motor(1, int(self.m1Speed))
-        letu.motor(2, int(self.m2Speed))
-        letu.motor(3, int(self.m3Speed))
-        letu.motor(4, int(self.m4Speed))
+        _out4(self.m1Speed, self.m2Speed, self.m3Speed, self.m4Speed)
 
     def mecEquations(self, m_vx, m_vy, m_wz):
         if m_vx == 0 and m_vy == 0 and m_wz == 0:
@@ -220,10 +225,7 @@ class MecanumWheel:
         self.vy = dirY * spd
         self.wz = 0.0
         self.calculateMotorSpeeds()
-        letu.motor(1, int(self.m1Speed))
-        letu.motor(2, int(self.m2Speed))
-        letu.motor(3, int(self.m3Speed))
-        letu.motor(4, int(self.m4Speed))
+        _out4(self.m1Speed, self.m2Speed, self.m3Speed, self.m4Speed)
 
     # ================= 闭环：按角度 + 距离 =================
     def mecMoveByAngle(self, angleDeg, distCm, speed, compScale=1.0,
@@ -281,10 +283,7 @@ class MecanumWheel:
             self.vy = dirY * curSpd
             self.wz = 0.0
             self.calculateMotorSpeeds()
-            letu.motor(1, int(self.m1Speed))
-            letu.motor(2, int(self.m2Speed))
-            letu.motor(3, int(self.m3Speed))
-            letu.motor(4, int(self.m4Speed))
+            _out4(self.m1Speed, self.m2Speed, self.m3Speed, self.m4Speed)
 
         self.mecEquations(0, 0, 0)
 
@@ -336,10 +335,7 @@ class MecanumWheel:
             self.vy = dirY * curSpd
             self.wz = 0.0
             self.calculateMotorSpeeds()
-            letu.motor(1, int(self.m1Speed))
-            letu.motor(2, int(self.m2Speed))
-            letu.motor(3, int(self.m3Speed))
-            letu.motor(4, int(self.m4Speed))
+            _out4(self.m1Speed, self.m2Speed, self.m3Speed, self.m4Speed)
             time.sleep_ms(2)
 
         self.mecEquations(0, 0, 0)

@@ -50,7 +50,11 @@ def setMotorDirection(motorNo, forward):
 
 
 def motorRun12(l, r):
-    letu.run12(l, r)
+    # 这台车右侧电机（M2/M4）是镜像安装：M2 逻辑正 = 物理倒。
+    # 所以“右轮速度 r”要取反再下发，否则 motorRun12(50,50) 会变成原地打转。
+    # 实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转。
+    letu.motor(1, int(l))
+    letu.motor(2, -int(r))
 
 
 def motorControl(motorNo, speed):

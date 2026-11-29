@@ -64,8 +64,7 @@ def alignToLine(goBack, Kp, Kd, alignErrThresh):
             errR = thr - R
         ls = (errL * Kp + (errL - lastErrL) * Kd) * d
         rs = (errR * Kp + (errR - lastErrR) * Kd) * d
-        mr.motorControl(1, int(_constrain(ls, -60, 60)))
-        mr.motorControl(2, int(_constrain(rs, -60, 60)))
+        mr.motorRun12(int(_constrain(ls, -60, 60)), int(_constrain(rs, -60, 60)))
         lastErrL = errL
         lastErrR = errR
         time.sleep_ms(1)
@@ -101,8 +100,7 @@ def alignVerticalLine(Kp, Kd, alignErrThresh):
         elif turnSpeed < 0 and turnSpeed > -minTurnPower:
             turnSpeed = -minTurnPower
         turnSpeed = int(_constrain(turnSpeed, -60, 60))
-        mr.motorControl(1, turnSpeed)
-        mr.motorControl(2, -turnSpeed)
+        mr.motorRun12(turnSpeed, -turnSpeed)
         lastTurnErr = turnErr
         time.sleep_ms(1)
         if _line_mode == LINE_BLACK:
