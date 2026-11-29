@@ -21,4 +21,5 @@ freeze("$(BOARD_DIR)/frozen", (
     "motorrun.py",
     "follower.py",
     "mecanum.py",
+    "encoder.py",
 ))

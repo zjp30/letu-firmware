@@ -585,43 +585,16 @@ def linefollower_fourlight_rodeCome(offlineSign, targetCount, speedMin, speedMax
 
 
 # ---------------- 直线/刹车（对应 LetuEncoder::driveStraight、encoderBrake） ----------------
+# 原库这里是 encoder1.driveStraight(...)，用同一套 LetuEncoder 实现
+_enc = None
+
+
 def driveStraight(forward, minSpeed, maxSpeed, syncKp, syncKi, syncKd, distance):
-    target = int(abs(distance / CM_PER_ENC))
-    if target <= 0:
-        _stop()
-        return
-    maxSpeed = int(_constrain(maxSpeed, minSpeed, 100))
-    accEnc = target * 0.2
-    decEnc = target * 0.3
-    s1 = letu.enc(1)
-    s2 = letu.enc(2)
-    traveled = 0
-    corr = 0
-    errLast = 0
-    lastT = _ms()
-    while abs(traveled) < target:
-        c1 = letu.enc(1) - s1
-        c2 = letu.enc(2) - s2
-        traveled = (c1 + c2) // 2
-        remain = target - abs(traveled)
-        t = abs(traveled)
-        if t < accEnc:
-            spd = minSpeed + (maxSpeed - minSpeed) * (t / accEnc)
-        elif t > target - decEnc:
-            spd = minSpeed + (maxSpeed - minSpeed) * (remain / decEnc)
-        else:
-            spd = maxSpeed
-        spd = int(_constrain(spd, minSpeed, 100))
-        e = c1 - c2
-        corr = int(_constrain(syncKp * e + syncKi * e + syncKd * (e - errLast), -30, 30))
-        errLast = e
-        if forward:
-            mr.motorRun12(spd - corr, spd + corr)
-        else:
-            mr.motorRun12(-spd - corr, -spd + corr)
-        lastT = _ms()
-        time.sleep_ms(5)
-    _stop()
+    global _enc
+    if _enc is None:
+        import encoder
+        _enc = encoder.LetuEncoder()
+    _enc.driveStraight(forward, minSpeed, maxSpeed, syncKp, syncKi, syncKd, distance)
 
 
 def encoderBrake(finalSpeed, encoderBackStep=1, timeoutMs=20):
