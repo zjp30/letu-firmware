@@ -36,8 +36,6 @@ jobs:
         run: |
           cp -r $GITHUB_WORKSPACE/board/LETU_S3 $HOME/micropython/ports/esp32/boards/
           cp $GITHUB_WORKSPACE/board/LETU_S3/partitions-letu-8MiB.csv $HOME/micropython/ports/esp32/
-          cat $HOME/micropython/ports/esp32/boards/LETU_S3/mpconfigboard.cmake
-          cat $HOME/micropython/ports/esp32/boards/LETU_S3/sdkconfig.board
           ls $HOME/micropython/ports/esp32/boards | grep LETU
 
       - name: build
@@ -49,7 +47,18 @@ jobs:
           strings build-LETU_S3/micropython.bin | grep -x letu || (echo "letu missing" && exit 1)
           strings build-LETU_S3/firmware.bin | grep -qx cn_font || (echo "frozen cn_font missing" && exit 1)
           strings build-LETU_S3/firmware.bin | grep -q 'LetuRobot' || (echo "frozen menu missing" && exit 1)
-          cp build-LETU_S3/firmware.bin build-LETU_S3/Letu_S3_lib.bin
+
+      # 关键一步：把预置的 vfs（含 main.py / boot.py）合进 0x2A0000。
+      # 不做这一步，write_flash -e 擦完片子后 vfs 是空的，MicroPython 找不到 main.py，
+      # 菜单不会启动 —— 表现就是冷启动黑屏、按复位也没用。
+      - name: merge vfs
+        run: |
+          cd $HOME/micropython/ports/esp32
+          python $GITHUB_WORKSPACE/tools/merge_vfs.py \
+            build-LETU_S3/firmware.bin \
+            $GITHUB_WORKSPACE/board/LETU_S3/vfs.img \
+            build-LETU_S3/Letu_S3_lib.bin
+          python $GITHUB_WORKSPACE/tools/check_merged.py build-LETU_S3/Letu_S3_lib.bin
 
       - uses: actions/upload-artifact@v4
         with:
@@ -64,7 +73,7 @@ jobs:
       - name: publish bin to repo
         run: |
           mkdir -p dist
-          cp /home/runner/micropython/ports/esp32/build-LETU_S3/firmware.bin dist/Letu_S3_lib.bin
+          cp /home/runner/micropython/ports/esp32/build-LETU_S3/Letu_S3_lib.bin dist/Letu_S3_lib.bin
           md5sum dist/Letu_S3_lib.bin > dist/Letu_S3_lib.md5
           ls -l dist
           git config user.name "letu-bot"
