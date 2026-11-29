@@ -291,6 +291,36 @@ static void enc_isr_setup(void)
     }
 }
 
+/* letu.enc_shadow(1)：在 PCNT 工作的同时，把 GPIO 双边沿 ISR 也挂上，
+ * 两套解码数同一组引脚。用来交叉验证 PCNT 有没有丢数（ISR 只会少算，不会多算）：
+ *   pcnt == isr  -> 两者都对，读数可信
+ *   pcnt >  isr  -> ISR 被中断延迟丢了边沿（PCNT 更可信）
+ *   pcnt <  isr  -> PCNT 配置有问题
+ */
+static bool s_shadow_on = false;
+
+static mp_obj_t letu_enc_shadow(mp_obj_t on_in)
+{
+    if (mp_obj_get_int(on_in)) {
+        if (!s_shadow_on) {
+            s_shadow_on = true;
+            enc_init_once();
+            if (s_pcnt_ok) enc_isr_setup();
+            for (int i = 0; i < ENC_N; i++) s_enc[i] = 0;
+        }
+    }
+    return mp_obj_new_int(s_shadow_on ? 1 : 0);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(letu_enc_shadow_obj, letu_enc_shadow);
+
+static mp_obj_t letu_enc_shadow4(void)
+{
+    mp_obj_t r[4];
+    for (int i = 0; i < 4; i++) r[i] = mp_obj_new_int((mp_int_t)s_enc[i]);
+    return mp_obj_new_tuple(4, r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_enc_shadow4_obj, letu_enc_shadow4);
+
 /* ================= 光电 ADC =================
  * A 组 GPIO1/2/3/4 = ADC1_CH0..3，B 组 GPIO17/18/19/20 = ADC2_CH6..9。
  * ADC2 与 WiFi 共用，oneshot 驱动内部走仲裁。
@@ -1215,6 +1245,8 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_enc_reset),   MP_ROM_PTR(&letu_enc_reset_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
     { MP_ROM_QSTR(MP_QSTR_encdbg),      MP_ROM_PTR(&letu_encdbg_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_shadow),  MP_ROM_PTR(&letu_enc_shadow_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_shadow4), MP_ROM_PTR(&letu_enc_shadow4_obj) },
     { MP_ROM_QSTR(MP_QSTR_encinfo),     MP_ROM_PTR(&letu_encinfo_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_adc),         MP_ROM_PTR(&letu_adc_obj) },
