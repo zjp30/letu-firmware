@@ -61,6 +61,15 @@ def motorControl(motorNo, speed):
     letu.motor(motorNo, speed)
 
 
+# ---------------- 底盘镜像补偿（固定在驱动层，所有模块自动生效） ----------------
+# 这台麦轮车的右侧 M2/M4 电机与编码器都是镜像安装：
+#   电机：M2/M4 逻辑正 = 物理倒  -> motorRun12 里已对右轮取反
+#   编码器：M2/M4 正转（物理前进）计数为负 -> 这里翻符号，让四路"前进都为正"
+# 实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转（+263°/0.8s）
+letu.enc_sign(2, -1)
+letu.enc_sign(4, -1)
+
+
 # ---------------- 蜂鸣器 ----------------
 def MC_SPEAKER(msec=100, times=1):
     letu.beep(msec, times)

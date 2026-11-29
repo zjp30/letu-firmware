@@ -121,7 +121,8 @@ class LetuEncoder:
         self.wheelbase = float(wheelbase)
         self.encoderSwapAB = [True, False, True, False]
         self.gyroZInvert = True
-        self._sign = [1, 1, 1, 1]
+        # 与 motorrun 里的底盘镜像补偿保持一致（M2/M4 已翻过符号）
+        self._sign = [1, -1, 1, -1]
 
         # EncoderPID_StraightControl 的 static 变量
         self._sc_errLast = 0
