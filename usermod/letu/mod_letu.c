@@ -7,6 +7,7 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "driver/pulse_cnt.h"
 #include "esp_attr.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
@@ -185,6 +186,53 @@ static volatile int32_t s_hits[8] = {0, 0, 0, 0, 0, 0, 0, 0};   /* 每个针脚�
 static int s_add_err[8] = {0, 0, 0, 0, 0, 0, 0, 0};             /* 每个针脚的 add 返回码 */
 static volatile uint8_t s_prev[4] = {0, 0, 0, 0};               /* 每个通道上一次的 (A<<1)|B 状态 */
 
+/* ---------------- PCNT 硬件正交解码（首选方案，和 Arduino attachFullQuad 等价） ----------------
+ * 4 个 PCNT 单元各接一对 A/B，硬件四倍频，CPU 零负担，自带毛刺滤波。
+ */
+static pcnt_unit_handle_t s_pu[4] = {NULL, NULL, NULL, NULL};
+static int s_pcnt_err[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
+static bool s_pcnt_ok = false;
+
+static bool pcnt_setup(void)
+{
+    bool all_ok = true;
+    for (int i = 0; i < ENC_N; i++) {
+        pcnt_unit_config_t uc = {
+            .high_limit = 32000,
+            .low_limit  = -32000,
+        };
+        uc.flags.accum_count = 1;              /* 硬件累加，越过限值也不丢数 */
+        esp_err_t e = pcnt_new_unit(&uc, &s_pu[i]);
+        s_pcnt_err[i] = (int)e;
+        if (e != ESP_OK) { all_ok = false; continue; }
+
+        pcnt_glitch_filter_config_t gc = { .max_glitch_ns = 1000 };
+        pcnt_unit_set_glitch_filter(s_pu[i], &gc);
+
+        pcnt_channel_handle_t ca = NULL, cb = NULL;
+        pcnt_chan_config_t cca = {
+            .edge_gpio_num  = ENC_A[i],
+            .level_gpio_num = ENC_B[i],
+        };
+        if (pcnt_new_channel(s_pu[i], &cca, &ca) != ESP_OK) { all_ok = false; continue; }
+        pcnt_channel_set_edge_action(ca, PCNT_CHANNEL_EDGE_ACTION_DECREASE, PCNT_CHANNEL_EDGE_ACTION_INCREASE);
+        pcnt_channel_set_level_action(ca, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+
+        pcnt_chan_config_t ccb = {
+            .edge_gpio_num  = ENC_B[i],
+            .level_gpio_num = ENC_A[i],
+        };
+        if (pcnt_new_channel(s_pu[i], &ccb, &cb) != ESP_OK) { all_ok = false; continue; }
+        pcnt_channel_set_edge_action(cb, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_DECREASE);
+        pcnt_channel_set_level_action(cb, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+
+        pcnt_unit_enable(s_pu[i]);
+        pcnt_unit_clear_count(s_pu[i]);
+        pcnt_unit_start(s_pu[i]);
+    }
+    return all_ok;
+}
+
 /* 标准四倍频状态表：下标 = (上一状态 << 2) | 当前状态 */
 static const int8_t QDEC[16] = {
      0, -1,  1,  0,
@@ -211,6 +259,13 @@ static void enc_init_once(void)
     if (s_enc_ready) return;
     s_enc_ready = true;
 
+    /* 首选 PCNT 硬件正交解码 */
+    if (pcnt_setup()) {
+        s_pcnt_ok = true;
+        return;
+    }
+
+    /* 回退：GPIO 双边沿 + 状态表解码 */
     s_enc_dbg[0] = (int)gpio_install_isr_service(0);   /* 已经装过会返回 ESP_ERR_INVALID_STATE，忽略 */
 
     for (int i = 0; i < ENC_N; i++) {
@@ -231,17 +286,21 @@ static void enc_init_once(void)
     }
 }
 
-/* letu.encinfo() -> (install_err, [add_err 8], [hits 8]) */
+/* letu.encinfo() -> (install_err, [add_err 8], [hits 8], [pcnt_err 4]) */
 static mp_obj_t letu_encinfo(void)
 {
     enc_init_once();
-    mp_obj_t aerr[8], hits[8];
+    mp_obj_t aerr[8], hits[8], perr[4];
     for (int i = 0; i < 8; i++) {
         aerr[i] = mp_obj_new_int(s_add_err[i]);
         hits[i] = mp_obj_new_int((mp_int_t)s_hits[i]);
     }
-    mp_obj_t r[3] = { mp_obj_new_int(s_enc_dbg[0]), mp_obj_new_list(8, aerr), mp_obj_new_list(8, hits) };
-    return mp_obj_new_tuple(3, r);
+    for (int i = 0; i < 4; i++) perr[i] = mp_obj_new_int(s_pcnt_err[i]);
+    mp_obj_t r[4] = {
+        mp_obj_new_int(s_enc_dbg[0]), mp_obj_new_list(8, aerr), mp_obj_new_list(8, hits),
+        mp_obj_new_list(4, perr),
+    };
+    return mp_obj_new_tuple(4, r);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(letu_encinfo_obj, letu_encinfo);
 
@@ -302,20 +361,58 @@ static mp_obj_t letu_enc(mp_obj_t no_in)
     int no = (int)mp_obj_get_int(no_in);
     if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
     enc_init_once();
-    return mp_obj_new_int((mp_int_t)s_enc[no - 1]);
+    int32_t v;
+    if (s_pcnt_ok) {
+        int c = 0;
+        pcnt_unit_get_count(s_pu[no - 1], &c);
+        v = (int32_t)c;
+    } else {
+        v = s_enc[no - 1];
+    }
+    return mp_obj_new_int((mp_int_t)(v * s_enc_sign[no - 1]));
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(letu_enc_obj, letu_enc);
+
+/* letu.enc_raw(no) -> 未做方向校正的原始计数 */
+static mp_obj_t letu_enc_raw(mp_obj_t no_in)
+{
+    int no = (int)mp_obj_get_int(no_in);
+    if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
+    enc_init_once();
+    int32_t v;
+    if (s_pcnt_ok) {
+        int c = 0;
+        pcnt_unit_get_count(s_pu[no - 1], &c);
+        v = (int32_t)c;
+    } else {
+        v = s_enc[no - 1];
+    }
+    return mp_obj_new_int((mp_int_t)v);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(letu_enc_raw_obj, letu_enc_raw);
+
+/* letu.enc_version() -> 'pcnt' 或 'isr' */
+static mp_obj_t letu_enc_version(void)
+{
+    enc_init_once();
+    return mp_obj_new_str(s_pcnt_ok ? "pcnt" : "isr", s_pcnt_ok ? 4 : 3);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_enc_version_obj, letu_enc_version);
 
 /* letu.enc_reset() 全部清零；letu.enc_reset(n) 只清某一个 */
 static mp_obj_t letu_enc_reset(size_t n_args, const mp_obj_t *args)
 {
     enc_init_once();
     if (n_args == 0) {
-        for (int i = 0; i < ENC_N; i++) s_enc[i] = 0;
+        for (int i = 0; i < ENC_N; i++) {
+            s_enc[i] = 0;
+            if (s_pcnt_ok) pcnt_unit_clear_count(s_pu[i]);
+        }
     } else {
         int no = (int)mp_obj_get_int(args[0]);
         if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
         s_enc[no - 1] = 0;
+        if (s_pcnt_ok) pcnt_unit_clear_count(s_pu[no - 1]);
     }
     return mp_const_none;
 }
@@ -403,6 +500,8 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_abort),    MP_ROM_PTR(&letu_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_pwminfo),  MP_ROM_PTR(&letu_pwminfo_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc),         MP_ROM_PTR(&letu_enc_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_raw),     MP_ROM_PTR(&letu_enc_raw_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_version), MP_ROM_PTR(&letu_enc_version_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_reset),   MP_ROM_PTR(&letu_enc_reset_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
     { MP_ROM_QSTR(MP_QSTR_encdbg),      MP_ROM_PTR(&letu_encdbg_obj) },
