@@ -22,4 +22,7 @@ freeze("$(BOARD_DIR)/frozen", (
     "follower.py",
     "mecanum.py",
     "encoder.py",
+    "servo.py",
+    "zlservo.py",
+    "tcs34725.py",
 ))
