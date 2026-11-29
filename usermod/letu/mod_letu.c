@@ -3,6 +3,7 @@
 // 目的是先把「烧固件 → import letu → 轮子转」这条链路立起来。
 #include "py/runtime.h"
 #include "py/obj.h"
+#include "py/mpstate.h"
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
@@ -144,6 +145,67 @@ static mp_obj_t letu_blink(mp_obj_t pin_in, mp_obj_t cnt_in, mp_obj_t ms_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_3(letu_blink_obj, letu_blink);
 
+/* ---------------- 长按 D46 中断运行中的 Python 任务 ----------------
+ * 纯 Python 打不断正在跑的循环（Pin.irq 里 raise、micropython.schedule 里 raise
+ * 都只是打印异常，循环照跑），正确入口是 mp_sched_keyboard_interrupt()：
+ * 它给解释器置一个 pending exception，解释器在下一条字节码抛 KeyboardInterrupt，
+ * 任务里的 try/except 就能接住，不用复位、不掉蓝牙。
+ *
+ * 这里用一个优先级很高的 FreeRTOS 任务（每 10ms 让出 CPU，几乎不吃资源）盯 GPIO46，
+ * 按住满 450ms 就触发一次中断。开关由 Python 侧 letu.abort(True/False) 控制，
+ * 只在实际“运行任务”期间打开。
+ */
+#define ABORT_PIN       46
+#define ABORT_HOLD_MS   450
+
+static volatile bool s_abort_on = false;
+static bool s_abort_task_ready = false;
+
+static void abort_monitor(void *arg)
+{
+    (void)arg;
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << ABORT_PIN,
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+
+    int hold = 0;
+    for (;;) {
+        if (!s_abort_on) {
+            hold = 0;
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (gpio_get_level(ABORT_PIN) == 0) {
+            hold += 10;
+            if (hold >= ABORT_HOLD_MS) {
+                hold = 0;
+                mp_sched_keyboard_interrupt();
+            }
+        } else {
+            hold = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+/* letu.abort() / letu.abort(True) / letu.abort(False) */
+static mp_obj_t letu_abort(size_t n_args, const mp_obj_t *args)
+{
+    if (!s_abort_task_ready) {
+        s_abort_task_ready = true;
+        xTaskCreate(abort_monitor, "letu_abort", 2048, NULL,
+                    configMAX_PRIORITIES - 2, NULL);
+    }
+    s_abort_on = (n_args > 0) && mp_obj_is_true(args[0]);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_abort_obj, 0, 1, letu_abort);
+
 /* ---------------- 模块表 ---------------- */
 static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_letu) },
@@ -152,6 +214,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_run12),    MP_ROM_PTR(&letu_run12_obj) },
     { MP_ROM_QSTR(MP_QSTR_stop),     MP_ROM_PTR(&letu_stop_obj) },
     { MP_ROM_QSTR(MP_QSTR_dir),      MP_ROM_PTR(&letu_dir_obj) },
+    { MP_ROM_QSTR(MP_QSTR_abort),    MP_ROM_PTR(&letu_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_M1),       MP_ROM_INT(1) },
     { MP_ROM_QSTR(MP_QSTR_M2),       MP_ROM_INT(2) },
     { MP_ROM_QSTR(MP_QSTR_M3),       MP_ROM_INT(3) },

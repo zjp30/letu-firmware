@@ -77,3 +77,15 @@ letu-fw/
 6. **对象化**：内部再包一层 `letu.Car()`，方法式调用（`car.go()` / `car.stop()`），API 更贴近你原来的类
 
 每次只改 `mod_letu.c`，push 上去 Actions 自动重编，下载 artifact 换 bin 即可，不用动板卡和分区表。
+
+## v2 固件（2026-11-29）：菜单进固件 + 长按中断
+
+- **冻结模块**：`board/LETU_S3/frozen/` 里的 `sh1106.py`、`cn_font.py`、`menu.py`、`ble_repl.py` 由
+  `board/LETU_S3/manifest.py` 冻结进固件（字节码），vfs 里不用再放这些文件；`cn_font`（53KB 源码）
+  import 从 1 秒多降到几乎瞬间。文件系统里放同名 .py 仍然优先，方便临时改。
+- **可改的只有两个文件**：`main.py`、`boot.py` 仍放在板子根目录（MicroPython 只从文件系统启动它们），
+  刷机后要各传一次（几十字节）。
+- **新增 `letu.abort(True/False)`**：C 侧起一个高优先级 FreeRTOS 任务盯 GPIO46，按住 450ms 调
+  `mp_sched_keyboard_interrupt()`，正在跑的 Python 任务当场抛 `KeyboardInterrupt` —— 干净退出、不重启、
+  不掉蓝牙。`menu.run_task()` 检测到 `letu.abort` 存在就自动走这条路径，没有就退回“子线程 + 复位”兜底。
+- **CI 会把编好的 bin 提交回 `dist/`**：`https://raw.githubusercontent.com/zjp30/letu-firmware/main/dist/Letu_S3_lib.bin`

@@ -1,0 +1,376 @@
+# ble_repl.py —— BLE 上的"串口 REPL"（不依赖 os.dupterm）
+#
+# 背景：这块固件（ESP32-S3 / MicroPython v1.27.0）的 os.dupterm 不接受 Python
+#       自定义流对象（报 stream operation not supported），所以本脚本自己在板端
+#       实现 MicroPython 的 raw REPL 字节协议，让网页/米思齐把 BLE 当串口用：
+#
+#       收到 0x01(Ctrl-A) → 进 raw 模式，回 "raw REPL; CTRL-B to exit\r\n>"
+#       收到 0x04(Ctrl-D) → 执行当前累积的命令，按 raw 格式回：
+#                           <stdout> \x04 <stderr> \x04 > 
+#       收到 0x02(Ctrl-B) → 回普通模式
+#       收到 0x03(Ctrl-C) → 清掉当前命令
+#
+# 用法：
+#   import ble_repl
+#   ble_repl.run()        # 广播 + 阻塞服务（上传窗口期用它；按 RST 退出）
+#   ble_repl.start()      # 只广播，不服务（仅为了能被搜到）
+#   ble_repl.diag()       # 体检
+#
+# 注意：上传完成后米思齐会 machine.reset()，板子重启，正常跑 main.py。
+
+import bluetooth
+import sys
+import io
+import os
+import time
+from micropython import const
+
+_IRQ_CENTRAL_CONNECT = const(1)
+_IRQ_CENTRAL_DISCONNECT = const(2)
+_IRQ_GATTS_WRITE = const(3)
+_IRQ_MTU_EXCHANGED = const(21)
+
+_FLAG_WRITE_NO_RESPONSE = const(0x0004)
+_FLAG_WRITE = const(0x0008)
+_FLAG_NOTIFY = const(0x0010)
+
+_NUS_SVC = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+_NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"    # 板子 → 网页
+_NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"    # 网页 → 板子
+
+_BANNER = b"\r\nMicroPython v1.27.0 on 2026-11-28; LetuRobot ESP32-S3 with ESP32S3\r\n"
+_RAW_PROMPT = b"raw REPL; CTRL-B to exit\r\n>"
+
+_ble = None
+_conn = None
+_mtu = 20
+_tx_handle = None
+_rx_handle = None
+_rxbuf = bytearray()
+_name = ""
+_adv_ok = False
+_serving = False
+_debug = True          # True 时在 USB 终端打印收发字节，排完故障可设 False
+_VER = "ble_repl v4（v4 = 长按 D46 可退出下载模式）"   # 打印在终端，方便确认板子里跑的是哪一版
+
+
+def _u(s):
+    return bluetooth.UUID(s)
+
+
+def _adv_payload(name):
+    payload = bytearray()
+    payload += b"\x02\x01\x06"
+    nb = name.encode()
+    payload += bytes((len(nb) + 1, 0x09)) + nb
+    return payload
+
+
+def _resp_payload():
+    u = bytes.fromhex(_NUS_SVC.replace("-", ""))
+    return bytes((len(u) + 1, 0x07)) + u
+
+
+def _adv_name():
+    try:
+        raw = _ble.config("mac")[1]
+        return "LETU-%02X%02X" % (raw[4], raw[5])
+    except Exception:
+        return "LETU-ESP"
+
+
+def _start_adv():
+    global _adv_ok, _name
+    _name = _adv_name()
+    adv = _adv_payload(_name)
+    try:
+        _ble.gap_advertise(None)
+    except Exception:
+        pass
+    try:
+        _ble.gap_advertise(200000, adv_data=adv, resp_data=_resp_payload(), connectable=True)
+        _adv_ok = True
+        return True
+    except Exception:
+        pass
+    try:
+        _ble.gap_advertise(200000, adv_data=adv, connectable=True)
+        _adv_ok = True
+        return True
+    except Exception as e:
+        print("广播失败:", e)
+        _adv_ok = False
+        return False
+
+
+def _send(data):
+    if _conn is None or _tx_handle is None:
+        if _debug:
+            print("[tx] 跳过：conn=%s tx=%s" % (_conn, _tx_handle))
+        return
+    n = _mtu
+    sent = 0
+    for i in range(0, len(data), n):
+        part = data[i:i + n]
+        try:
+            _ble.gatts_notify(_conn, _tx_handle, part)
+            sent += len(part)
+        except Exception as e:
+            if _debug:
+                print("[tx] 失败 @%d: %r" % (i, e))
+            break
+    if _debug:
+        print("[tx] 通知 %d/%d 字节 mtu=%d" % (sent, len(data), n))
+
+
+def _irq(event, data):
+    global _conn, _mtu, _rxbuf
+    if event == _IRQ_CENTRAL_CONNECT:
+        _conn = data[0]
+        _mtu = 20
+        _rxbuf = bytearray()
+        print("BLE 已连接 conn=%s" % (data[0],))
+    elif event == _IRQ_CENTRAL_DISCONNECT:
+        _conn = None
+        time.sleep_ms(200)
+        try:
+            _start_adv()
+        except Exception:
+            pass
+        print("BLE 已断开，重新广播")
+    elif event == _IRQ_MTU_EXCHANGED:
+        try:
+            v = data[1] - 3
+            _mtu = 20 if v < 20 else (100 if v > 100 else v)
+        except Exception:
+            _mtu = 20
+        if _debug:
+            print("[mtu] 协商后 = %d" % _mtu)
+    elif event == _IRQ_GATTS_WRITE:
+        # 能收到写入就说明这条连接是活的，顺便把 conn 记住（有时 CONNECT 事件会错过）
+        _conn = data[0]
+        chunk = None
+        try:
+            chunk = _ble.gatts_read(data[1])
+        except Exception as e:
+            if _debug:
+                print("[rx] gatts_read 失败 handle=%s: %r" % (data[1], e))
+            return
+        if chunk:
+            if len(_rxbuf) + len(chunk) > 4096:
+                # bytearray 不支持切片删除，溢出就整块丢掉重来
+                _rxbuf = bytearray()
+            _rxbuf.extend(chunk)
+            if _debug:
+                print("[rx irq] handle=%s %dB" % (data[1], len(chunk)))
+        elif _debug:
+            print("[rx irq] handle=%s 空（可能是别的特征值）" % (data[1],))
+
+
+def start(name_prefix=None):
+    """只做初始化和广播，不阻塞。"""
+    global _ble, _tx_handle, _rx_handle
+    if _ble is not None and _adv_ok:
+        return True
+    try:
+        _ble = bluetooth.BLE()
+        _ble.active(True)
+    except Exception as e:
+        print("蓝牙初始化失败:", e)
+        _ble = None
+        return False
+    try:
+        _ble.irq(_irq)
+        svc = (_u(_NUS_SVC), (
+            (_u(_NUS_TX), _FLAG_NOTIFY,),
+            (_u(_NUS_RX), _FLAG_WRITE | _FLAG_WRITE_NO_RESPONSE,),
+        ))
+        res = _ble.gatts_register_services((svc,))
+        _tx_handle, _rx_handle = res[0][0], res[0][1]
+    except Exception as e:
+        print("GATT 注册失败:", e)
+        return False
+    ok = _start_adv()
+    print("BLE 设备名:", _name, "| 广播:", ok, "| 句柄 tx=%s rx=%s" % (_tx_handle, _rx_handle))
+    return ok
+
+
+def stop():
+    global _ble, _conn, _adv_ok, _serving
+    _serving = False
+    try:
+        if _ble:
+            _ble.gap_advertise(None)
+            _ble.active(False)
+    except Exception:
+        pass
+    _ble = None
+    _conn = None
+    _adv_ok = False
+
+
+def is_connected():
+    return _conn is not None
+
+
+# ---------------- raw REPL 服务 ----------------
+def _exec(cmd_bytes):
+    """执行一段代码，返回 (stdout_bytes, stderr_bytes)
+
+    MicroPython 的 sys 没有 stdout/stderr，所以用「临时顶替 globals 里的 print」
+    来抓输出；异常用 sys.print_exception(e, 流) 抓。
+    """
+    out = io.StringIO()
+    err = io.StringIO()
+    g = globals()
+    write_out = out.write
+
+    def _cap_print(*args, **kwargs):
+        sep = kwargs.get("sep", " ")
+        end = kwargs.get("end", "\n")
+        buf = []
+        for a in args:
+            buf.append(str(a))
+        write_out(sep.join(buf) + end)
+
+    g["print"] = _cap_print
+    try:
+        code = cmd_bytes.decode("utf-8")
+        exec(compile(code, "<ble>", "exec"), g)
+    except Exception as e:
+        try:
+            sys.print_exception(e, err)
+        except Exception:
+            err.write(repr(e))
+    finally:
+        try:
+            del g["print"]
+        except Exception:
+            pass
+    return out.getvalue().encode("utf-8", "ignore"), err.getvalue().encode("utf-8", "ignore")
+
+
+def run(idle_limit_ms=0, key_pin=None, key_long_ms=800):
+    """阻塞服务：把 BLE 当串口 REPL。
+
+    idle_limit_ms : 超过这么久没有连接/收发就自动退出（0 = 不退出）
+    key_pin       : 给一个 Pin，长按 key_long_ms 也能退出（菜单里当“关闭”键用）
+    """
+    global _serving, _rxbuf
+    if not start():
+        print("启动失败，无法进入 BLE 下载模式")
+        return False
+    _serving = True
+    print("BLE 下载模式已开：%s，等待网页连接…" % _name)
+    print("脚本版本:", _VER)
+
+    key_down_ms = None
+    mode_raw = False
+    pending = bytearray()
+    last_rx = time.ticks_ms()
+    connected_prev = False
+
+    while _serving:
+        # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关
+        if _conn is not None and not connected_prev:
+            connected_prev = True
+            mode_raw = False
+            pending = bytearray()
+            time.sleep_ms(120)
+            _send(_BANNER + b">>> ")
+        elif _conn is None and connected_prev:
+            connected_prev = False
+            mode_raw = False
+            pending = bytearray()
+
+        # 长按退出键 → 关掉下载模式，回到菜单（必须放在 continue 之前）
+        if key_pin is not None:
+            try:
+                if key_pin.value() == 0:
+                    if key_down_ms is None:
+                        key_down_ms = time.ticks_ms()
+                    elif time.ticks_diff(time.ticks_ms(), key_down_ms) > key_long_ms:
+                        print("长按退出，关闭下载模式")
+                        break
+                else:
+                    key_down_ms = None
+            except Exception:
+                key_pin = None
+
+        # 把 IRQ 收到的字节搬出来
+        n = len(_rxbuf)
+        if n == 0:
+            time.sleep_ms(5)
+            continue
+        data = bytes(_rxbuf[:n])
+        _rxbuf = _rxbuf[n:]          # bytearray 不支持 del 切片，用重新绑定
+        last_rx = time.ticks_ms()
+        if _debug:
+            print("[rx] 收到 %dB: %s" % (len(data), data.hex()))
+
+        for b in data:
+            code = b if isinstance(b, int) else ord(b)
+            if code == 0x01:                      # Ctrl-A 进 raw
+                mode_raw = True
+                pending = bytearray()
+                _send(_RAW_PROMPT)
+            elif code == 0x02:                    # Ctrl-B 回普通
+                mode_raw = False
+                pending = bytearray()
+                _send(_BANNER + b">>> ")
+            elif code == 0x03:                    # Ctrl-C 中断
+                pending = bytearray()
+                if mode_raw:
+                    _send(b"\r\n")
+                else:
+                    _send(b"\r\n>>> ")
+            elif code == 0x04:                    # Ctrl-D 执行
+                if mode_raw:
+                    cmd = bytes(pending)
+                    pending = bytearray()
+                    o, e = _exec(cmd)
+                    _send(o + b"\x04" + e + b"\x04" + b">")
+                else:
+                    # 普通模式下 Ctrl-D = 软重启：米思齐传完文件后靠这个让板子
+                    # 跑新的 main.py（蓝牙没法控制 DTR/RTS，只能自己 reset）
+                    pending = bytearray()
+                    _send(b"\r\nsoft reboot\r\n")
+                    time.sleep_ms(150)
+                    try:
+                        import machine
+                        machine.reset()
+                    except Exception as _e:
+                        if _debug:
+                            print("[reboot] 失败:", _e)
+            elif code in (0x0d, 0x0a):
+                if mode_raw:
+                    pending.extend(bytes((code,)))
+                else:
+                    cmd = bytes(pending)
+                    pending = bytearray()
+                    if cmd.strip():
+                        o, e = _exec(cmd)
+                        _send(o + e + b">>> ")
+                    else:
+                        _send(b">>> ")
+            else:
+                pending.extend(bytes((code,)))
+
+        if idle_limit_ms and time.ticks_diff(time.ticks_ms(), last_rx) > idle_limit_ms and _conn is None:
+            break
+    return True
+
+
+def diag():
+    print("--- ble_repl 体检 ---")
+    print("1 BLE 对象     :", _ble is not None)
+    if _ble is not None:
+        try:
+            print("2 协议栈 MAC   :", _ble.config("mac"))
+        except Exception as e:
+            print("2 协议栈 MAC   :", False, e)
+    print("3 特征值句柄   : tx=%s rx=%s" % (_tx_handle, _rx_handle))
+    print("4 正在广播     :", _adv_ok, "| 设备名:", _name)
+    print("5 当前连接     :", _conn, "| 服务中:", _serving)
+    print("6 待处理字节   :", len(_rxbuf))
+    print("--- 结束 ---")
