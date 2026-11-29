@@ -1,0 +1,166 @@
+# motorrun.py —— LetuMotorRun 的 Python 版
+# 底层硬件全部走 letu 这个 C 模块，这里只做一个“和原 C 库同名同语义”的皮，
+# 方便学生从 Arduino 写法直接过渡：
+#   MotorRun().motorControl(1, 60)   <=>  letu.motor(1, 60)
+# 光电标定值和阈值存在 /light_cal.json（原来的 EEPROM 地址换成了 JSON）。
+import letu, json, time
+
+_CAL_FILE = "/light_cal.json"
+
+# cal[group][id] = [min, max]，未标定时退化为 0..4095（原库的默认值）
+_cal = {"A": [[0, 4095] for _ in range(4)], "B": [[0, 4095] for _ in range(4)]}
+_thr = {"A": [50, 50, 50, 50], "B": [50, 50, 50, 50]}
+
+
+def _load():
+    global _cal, _thr
+    try:
+        with open(_CAL_FILE) as f:
+            d = json.load(f)
+        if "cal" in d:
+            _cal = d["cal"]
+        if "thr" in d:
+            _thr = d["thr"]
+    except Exception:
+        pass
+
+
+def _save():
+    try:
+        with open(_CAL_FILE, "w") as f:
+            json.dump({"cal": _cal, "thr": _thr}, f)
+    except Exception:
+        pass
+
+
+def _g(g):
+    return "B" if g else "A"
+
+
+# ---------------- 电机 ----------------
+def setAllMotorDirections(m1, m2, m3, m4):
+    letu.dir(1, m1)
+    letu.dir(2, m2)
+    letu.dir(3, m3)
+    letu.dir(4, m4)
+
+
+def setMotorDirection(motorNo, forward):
+    letu.dir(motorNo, forward)
+
+
+def motorRun12(l, r):
+    letu.run12(l, r)
+
+
+def motorControl(motorNo, speed):
+    letu.motor(motorNo, speed)
+
+
+# ---------------- 蜂鸣器 / LED ----------------
+def MC_SPEAKER(msec=100, times=1):
+    letu.beep(msec, times)
+
+
+def MC_LED(nums=1):
+    letu.blink(42, nums, 200)
+
+
+# ---------------- 光电 ----------------
+def _value(group, sid):
+    lo, hi = _cal[_g(group)][sid]
+    span = hi - lo
+    if span <= 0:
+        return 0
+    raw = letu.adc(sid, group)
+    if raw < 0:
+        return -1
+    v = int((raw - lo) * 100 / span)
+    if v < 0:
+        v = 0
+    elif v > 100:
+        v = 100
+    return v
+
+
+def GetLightVal(sensorId):
+    return _value(0, sensorId)
+
+
+def GetLightVal_B(bId):
+    return _value(1, bId)
+
+
+def GetLightRaw(sensorId, group=0):
+    return letu.adc(sensorId, group)
+
+
+def GetThreshold(sensorId, group=0):
+    return _thr[_g(group)][sensorId]
+
+
+def SetThreshold(sensorId, value, group=0):
+    _thr[_g(group)][sensorId] = int(value)
+    _save()
+
+
+def InitLightSensorCalib(logging=False):
+    for i in range(4):
+        lo, hi = _cal["A"][i]
+        if hi <= lo:
+            _cal["A"][i] = [0, 4095]
+        if logging:
+            print("A", i, _cal["A"][i])
+
+
+def InitLightSensorCalib_B(logging=False):
+    for i in range(4):
+        lo, hi = _cal["B"][i]
+        if hi <= lo:
+            _cal["B"][i] = [0, 4095]
+        if logging:
+            print("B", i, _cal["B"][i])
+
+
+def _scan(group, mode, speed, timeMs):
+    """和原库一样的扫描：mode=0 前后各 timeMs；mode=1 右/左(2倍)/右"""
+    lo = [4095] * 4
+    hi = [0] * 4
+    stages = [(1, timeMs), (-1, timeMs)] if mode == 0 else [(1, timeMs), (-1, timeMs * 2), (1, timeMs)]
+    for d, ms in stages:
+        if mode == 0:
+            letu.run12(speed * d, speed * d)
+        else:
+            letu.run12(speed * d, -speed * d)
+        t0 = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < ms:
+            for i in range(4):
+                v = letu.adc(i, group)
+                if v < 0:
+                    continue
+                if v < lo[i]:
+                    lo[i] = v
+                if v > hi[i]:
+                    hi[i] = v
+        letu.run12(0, 0)
+        time.sleep_ms(100)
+    return lo, hi
+
+
+def CalLightSensor(mode, speed, timeMs, group=0):
+    lo, hi = _scan(group, mode, speed, timeMs)
+    g = _g(group)
+    for i in range(4):
+        _cal[g][i] = [lo[i], hi[i]]
+        _thr[g][i] = (lo[i] + hi[i]) // 2
+    _save()
+    letu.beep(100, 2)
+    print(g, "min", lo, "max", hi, "thr", _thr[g])
+    return lo, hi
+
+
+def CalLightSensor_B(mode, speed, timeMs):
+    return CalLightSensor(mode, speed, timeMs, group=1)
+
+
+_load()
