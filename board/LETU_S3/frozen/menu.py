@@ -39,40 +39,104 @@ try:
 except Exception:
     letu = None
 ABORT_OK = (letu is not None) and hasattr(letu, "abort")
+VER = "v2.2"          # 菜单版本（刷固件后可用串口日志确认跑的是哪一版）
 
-# ---------------- 蜂鸣器（GPIO45 无源蜂鸣器，靠 PWM 方波发声） ----------------
+# ---------------- 蜂鸣器（GPIO45 无源蜂鸣器，软件方波驱动） ----------------
+# 为什么不用 machine.PWM：本固件 C 侧 letu 驱动用 LEDC 定时器0/通道0-7 做电机 PWM，
+# 而 MicroPython 的 machine.PWM 内部通道表是空的，会把蜂鸣器强行捆到通道0 -> 电机停车时写满占空比就变成长鸣。
+# 所以这里直接自己翻引脚，不碰 LEDC，也就不会影响电机。
 BEEP_PIN = 45
-BEEP_ON = True         # 系统设置里可以关掉
+VOL_FILE = "/volume.txt"
+VOL = 3                         # 0=无声 1=小声 2=中声 3=大声
+_DUTY = (0.0, 0.16, 0.32, 0.5)  # 高电平占一个周期的比例：占空比最大半个周期，越大越响
 _bz = None
 
 
-def _bp(freq, ms):
+def load_vol():
+    """读回上次的蜂鸣器音量（0~3）。"""
+    global VOL
+    try:
+        f = open(VOL_FILE)
+        s = f.read()
+        f.close()
+        VOL = max(0, min(3, int(s.strip())))
+    except Exception:
+        VOL = 3
+
+
+def save_vol():
+    try:
+        f = open(VOL_FILE, "w")
+        f.write(str(VOL))
+        f.close()                  # 必须 close，否则下次读到的还是旧值
+    except Exception:
+        pass
+
+
+def _bzpin():
     global _bz
     if _bz is None:
-        _bz = machine.PWM(Pin(BEEP_PIN), freq=freq, duty_u16=0)
-    _bz.freq(freq)
-    _bz.duty_u16(32768)          # 50% 占空比方波，无源蜂鸣器最响
-    time.sleep_ms(ms)
-    _bz.duty_u16(0)
+        _bz = Pin(BEEP_PIN, Pin.OUT)
+        _bz.value(0)
+    return _bz
+
+
+def beep_off():
+    """把蜂鸣器拉低静音。中断/异常/切页前都要调一下。"""
+    global _bz
+    if _bz is None:
+        return
+    try:
+        _bz.value(0)
+    except Exception:
+        pass
+
+
+def _tone(freq, ms):
+    """软件方波：自己翻引脚发声，不占 LEDC 通道。VOL=0 不出声。"""
+    d = _DUTY[VOL]
+    if d <= 0:
+        return
+    p = _bzpin()
+    per = 1000000 // freq                # 一个完整周期微秒数
+    hi = int(per * d)
+    lo = per - hi
+    end = time.ticks_add(time.ticks_us(), ms * 1000)
+    while time.ticks_diff(end, time.ticks_us()) > 0:
+        p.value(1)
+        t = time.ticks_us()
+        while time.ticks_diff(time.ticks_us(), t) < hi:
+            pass
+        p.value(0)
+        t = time.ticks_us()
+        while time.ticks_diff(time.ticks_us(), t) < lo:
+            pass
 
 
 def beep(kind="press"):
-    """press=单短声(2600Hz)  ok=两声上扬(2100/2700)  back=两声下沉(1500/1100)"""
-    if not BEEP_ON:
+    """press=单短声  ok=两声上扬  back=两声下沉；音量按 VOL 档"""
+    if VOL <= 0:
+        beep_off()
         return
     try:
         if kind == "ok":
-            _bp(2100, 40)
-            time.sleep_ms(30)
-            _bp(2700, 40)
+            _tone(2100, 45)
+            time.sleep_ms(25)
+            _tone(2700, 45)
         elif kind == "back":
-            _bp(1500, 60)
-            time.sleep_ms(65)
-            _bp(1100, 60)
+            _tone(1400, 60)
+            time.sleep_ms(40)
+            _tone(1000, 70)
+        elif kind == "abort":              # 中断提示音：三声低沉、节奏快，与普通返回区分
+            for _ in range(3):
+                _tone(1000, 65)
+                time.sleep_ms(35)
         else:
-            _bp(2600, 30)
+            _tone(2500, 28)
     except Exception:
         pass
+    finally:
+        beep_off()                   # 被 KeyboardInterrupt 打断也一定拉低，否则长鸣
 
 
 # ---------------- 图标（全部用图元画，尺寸自适应，不占字库） ----------------
@@ -189,7 +253,7 @@ def icon_info(fb, x, y, s, c=1):
     fb.fill_rect(cx - max(1, s // 12), cy - s // 4, max(2, s // 6), max(2, s // 6), c)
     fb.fill_rect(cx - max(1, s // 12), cy + 1, max(2, s // 6), s // 3, c)
 
-# ---------------- 按键 ----------------
+
 class Keys:
     def __init__(self):
         self.up = Pin(KEY_UP, Pin.IN, Pin.PULL_UP)
@@ -224,6 +288,7 @@ class Keys:
         self._t.clear()
         self._last.clear()
         self._ok_block = True
+        beep_off()
 
     def poll(self):
         """返回 'up' / 'dn' / 'ok' / 'back'（长按确定=返回） 或 None"""
@@ -240,14 +305,20 @@ class Keys:
             self._ok_block = True
             beep("back")
             return "back"
-        pressed = self.ok.value() == 0
-        if pressed and "ok" not in self._t:
-            self._t["ok"] = now
-        elif not pressed and "ok" in self._t:
+
+        if self.ok.value() == 0:                 # 按住中：只记录起点
+            if "ok" not in self._t:
+                self._t["ok"] = time.ticks_ms()
+            return None
+
+        # 已松开：先把“屏蔽一次”的标记清掉（关键，否则 flush 之后那一次按键会被吃掉）
+        had = "ok" in self._t
+        if had:
             del self._t["ok"]
-            if getattr(self, "_ok_block", False):
-                self._ok_block = False
-                return None
+        if self._ok_block:
+            self._ok_block = False
+            return None
+        if had:
             beep("ok")
             return "ok"
         return None
@@ -457,6 +528,26 @@ def gyro_test():
     return MsgPage(["陀螺仪 OK @0x%02X" % a, name, line])
 
 
+VOL_NAMES = ("无声", "小声", "中声", "大声")
+
+
+def set_vol(v):
+    """设置蜂鸣器音量并落盘，当场用新音量响一声当试听。"""
+    global VOL
+    VOL = max(0, min(3, v))
+    save_vol()
+    beep("ok")
+    return None
+
+
+def vol_page():
+    """系统设置 → 声音：四档音量，当前档在标题栏右侧显示。"""
+    items = []
+    for i in range(4):
+        items.append((VOL_NAMES[i], icon_test, (lambda v=i: set_vol(v))))
+    return GridView(items, "音量", "当前" + VOL_NAMES[VOL])
+
+
 def i2c_scan():
     found = []
     for a in range(0x08, 0x78):
@@ -526,7 +617,8 @@ def choose_task(n):
 
 
 def _abort_off():
-    """关掉固件级中断开关，并把四个电机刹停（宁可停也不能乱跑）。"""
+    """关掉固件级中断开关、蜂鸣器静音，并把四个电机刹停（宁可停也不能乱跑）。"""
+    beep_off()
     try:
         letu.abort(False)
     except Exception:
@@ -560,14 +652,17 @@ def run_task():
             letu.abort(True)
         except Exception:
             pass
+        aborted = False
         try:
             exec(src, g)
         except KeyboardInterrupt:
-            pass                       # 长按 D46 → 在这里接住，直接回菜单
+            aborted = True             # 长按 D46 → 在这里接住，直接回菜单
         except Exception as e:
             sys.print_exception(e)
         finally:
             _abort_off()
+        if aborted:
+            beep("abort")              # 被中断的提示音（三声低沉）
         if KEYS:
             KEYS.flush()
         return None
@@ -603,6 +698,7 @@ def run_task():
             elif time.ticks_diff(time.ticks_ms(), held) > HOLD_ABORT_MS:
                 if KEYS:
                     KEYS.flush()
+                beep_off()
                 machine.reset()          # 长按 → 重启，任务立刻结束，回菜单
         else:
             held = None
@@ -660,7 +756,10 @@ def run():
     global oled, i2c, KEYS
     i2c = I2C(0, scl=Pin(I2C_SCL), sda=Pin(I2C_SDA), freq=400000)
     oled = sh1106.SH1106(i2c, addr=OLED_ADDR, font=True, ctrl=OLED_CTRL)
-    print("[menu] %s @%s 汉字源=%s" % (OLED_CTRL, hex(OLED_ADDR), "cn_font" if sh1106._CN else "HZK12"))
+    load_vol()                       # 恢复上次的音量档
+    beep_off()
+    print("[menu] %s %s @%s 汉字源=%s 音量=%s" % (VER, OLED_CTRL, hex(OLED_ADDR),
+                                                  "cn_font" if sh1106._CN else "HZK12", VOL_NAMES[VOL]))
     k = Keys()
     KEYS = k
 
@@ -696,7 +795,7 @@ def run():
             ("系统信息", icon_info, sys_info),
             ("语言", icon_list, None),
             ("重置磁盘", icon_data, None),
-            ("声音", icon_test, None),
+            ("声音", icon_test, vol_page),
         ], "系统设置"),
     }
 

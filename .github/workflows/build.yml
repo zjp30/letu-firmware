@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -44,6 +47,8 @@ jobs:
           make BOARD=LETU_S3 USER_C_MODULES=$GITHUB_WORKSPACE/usermod/letu/micropython.cmake -j$(nproc)
           ls -lh build-LETU_S3/firmware.bin
           strings build-LETU_S3/micropython.bin | grep -x letu || (echo "letu missing" && exit 1)
+          strings build-LETU_S3/firmware.bin | grep -qx cn_font || (echo "frozen cn_font missing" && exit 1)
+          strings build-LETU_S3/firmware.bin | grep -qx menu || (echo "frozen menu missing" && exit 1)
           cp build-LETU_S3/firmware.bin build-LETU_S3/Letu_S3_lib.bin
 
       - uses: actions/upload-artifact@v4
@@ -53,3 +58,17 @@ jobs:
             /home/runner/micropython/ports/esp32/build-LETU_S3/Letu_S3_lib.bin
             /home/runner/micropython/ports/esp32/build-LETU_S3/firmware.bin
           if-no-files-found: error
+
+      # 把编好的固件提交回仓库 dist/，这样任何人都能用公开 raw 链接直接下载烧录：
+      #   https://raw.githubusercontent.com/zjp30/letu-firmware/main/dist/Letu_S3_lib.bin
+      - name: publish bin to repo
+        run: |
+          mkdir -p dist
+          cp /home/runner/micropython/ports/esp32/build-LETU_S3/firmware.bin dist/Letu_S3_lib.bin
+          md5sum dist/Letu_S3_lib.bin > dist/Letu_S3_lib.md5
+          ls -l dist
+          git config user.name "letu-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -f dist/Letu_S3_lib.bin dist/Letu_S3_lib.md5
+          git commit -m "bot: 更新固件 bin [skip ci]" || echo "bin 没变化，跳过提交"
+          git push
