@@ -775,21 +775,24 @@ def _bus_recover():
     time.sleep_us(5)
 
 
-PANEL_RETRY_MS = 60000       # 开机后这段时间内持续补初始化（面板没有读回通道，喂到它亮）
-PANEL_RETRY_STEP = 500       # 补一次的间隔
+PANEL_RETRY_MS = 1500        # 开机后这段时间内反复"补点亮"（实测面板 1.5 秒内就吃得住）
+PANEL_RETRY_STEP = 100       # 补一次的间隔
+# 只发"点亮类"命令：电荷泵 / 从 RAM 显示 / 正常极性 / 显示开 / 页寻址。
+# 这些命令重复发送不会改变扫描结构，所以画面不闪；
+# 千万不要在这里重发 0xD5/0xA8/0xD3/0x40/0xDA/0xC8/0xA1（会跳、会闪）。
+_WAKE_SEQ = (0x8D, 0x14, 0xA4, 0xA6, 0x20, 0x02, 0xAF)
 _PANEL_END = 0               # 重试窗口结束时刻（ticks）
 _PANEL_NEXT = 0              # 下一次重试的时刻
-_PANEL_SEQ = ()              # 面板初始化命令序列
+_PANEL_ON = False            # 是否启用补点亮
 _PANEL_N = 0                 # 已重试次数
 
 
 def _panel_retry_tick():
-    """开机后 PANEL_RETRY_MS 内周期性重发初始化 + 重绘当前帧。
-    实测：面板上电后要远晚于 130ms 才吃得住初始化，某次开机会整块黑；
-    但跑起来以后重发一次 init + 重绘就能亮（不用按 RST）。所以这里一直喂到亮为止，
-    不需要检测（面板没有读回通道）。"""
+    """开机后 PANEL_RETRY_MS 内周期性补发点亮命令 + 重绘当前帧。
+    某次冷上电面板整块黑（总线通、写 RAM 通，就是不显像），实测跑起来以后
+    重发点亮命令就能亮，不用按 RST。面板没有读回通道，所以按时间喂满窗口。"""
     global _PANEL_NEXT, _PANEL_N
-    if not _PANEL_SEQ:
+    if not _PANEL_ON:
         return
     now = time.ticks_ms()
     if time.ticks_diff(_PANEL_END, now) <= 0:
@@ -799,13 +802,13 @@ def _panel_retry_tick():
     _PANEL_NEXT = time.ticks_add(now, PANEL_RETRY_STEP)
     _PANEL_N += 1
     try:
-        for _c in _PANEL_SEQ:
+        for _c in _WAKE_SEQ:
             oled._cmd(_c)
-        oled.show()              # 重绘当前帧（init 会把寻址打回页0）
+        oled.show()              # 只写数据，不动扫描结构，不闪
     except Exception:
         pass
     if time.ticks_diff(_PANEL_END, time.ticks_ms()) <= PANEL_RETRY_STEP:
-        _blog("panel retry n=%d" % _PANEL_N)
+        _blog("panel wake n=%d" % _PANEL_N)
 
 
 def _boot_display():
@@ -850,7 +853,9 @@ def make_home():
 
 
 def run():
-    global oled, i2c, KEYS, _PANEL_END, _PANEL_NEXT, _PANEL_SEQ
+    global oled, i2c, KEYS, _PANEL_END, _PANEL_NEXT, _PANEL_ON, _PANEL_N
+    _PANEL_ON = False
+    _PANEL_N = 0
     i2c, _att, _cost = _boot_display()
     oled = sh1106.SH1106(i2c, addr=OLED_ADDR, font=True, ctrl=OLED_CTRL)
     # 冷上电时面板可能没吃到第一遍初始化命令，隔一下再补一遍（重复发无害）
@@ -866,13 +871,10 @@ def run():
         time.sleep_ms(20)
     except Exception:
         pass
-    # 之后 60 秒内持续补初始化 + 重绘，面板什么时候吃住了就什么时候亮。
-    # 序列里去掉 0xAE（关显示），否则每次重发都会闪一下。
+    # 之后 1.5 秒内每 100ms 补一次"点亮"命令 + 重绘当前帧。
+    # 只发 _WAKE_SEQ（不重发完整 init），所以画面不闪。
     try:
-        _PANEL_SEQ = tuple(c for c in _seq if c != 0xAE)
-    except Exception:
-        _PANEL_SEQ = ()
-    try:
+        _PANEL_ON = True
         _PANEL_END = time.ticks_add(time.ticks_ms(), PANEL_RETRY_MS)
         _PANEL_NEXT = time.ticks_add(time.ticks_ms(), PANEL_RETRY_STEP)
     except Exception:
