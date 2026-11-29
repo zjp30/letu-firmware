@@ -7,6 +7,7 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -145,6 +146,87 @@ static mp_obj_t letu_blink(mp_obj_t pin_in, mp_obj_t cnt_in, mp_obj_t ms_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_3(letu_blink_obj, letu_blink);
 
+/* ---------------- 编码器：GPIO 双边沿中断做 4 倍频正交解码 ----------------
+ * Arduino 侧 LetuEncoder 用 ESP32Encoder（x4 计数，1040 计数/圈），引脚
+ * {13,14}{15,16}{36,35}{40,39}，且 encoderSwapAB = {1 真, 2 假, 3 真, 4 假}。
+ * 这里不引 PCNT，直接用 GPIO ISR 自己数：A/B 两相都挂 ANYEDGE，
+ * 每次边沿读两相电平，a==b 说明正转，否则反转（标准 4 倍频）。
+ * 好处：只依赖 driver/gpio（已经在用），不引入额外 IDF 组件。
+ */
+#define ENC_N       4
+#define ENC_SWAP3   1               /* 1/3 号编码器 A/B 互换，和原库一致 */
+
+static const int ENC_A[4] = {13, 15, 36, 40};
+static const int ENC_B[4] = {14, 16, 35, 39};
+
+static volatile int32_t s_enc[4] = {0, 0, 0, 0};
+static int8_t s_enc_sign[4] = {-1, 1, -1, 1};
+static bool s_enc_ready = false;
+
+static void IRAM_ATTR enc_isr(void *arg)
+{
+    int idx = (int)(intptr_t)arg;
+    int a = gpio_get_level(ENC_A[idx]);
+    int b = gpio_get_level(ENC_B[idx]);
+    s_enc[idx] += ((a == b) ? 1 : -1) * s_enc_sign[idx];
+}
+
+static void enc_init_once(void)
+{
+    if (s_enc_ready) return;
+    s_enc_ready = true;
+
+    gpio_install_isr_service(0);        /* 已经装过会返回 ESP_ERR_INVALID_STATE，忽略 */
+
+    for (int i = 0; i < ENC_N; i++) {
+        gpio_config_t io = {
+            .pin_bit_mask = (1ULL << ENC_A[i]) | (1ULL << ENC_B[i]),
+            .mode         = GPIO_MODE_INPUT,
+            .pull_up_en   = GPIO_PULLUP_ENABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type    = GPIO_INTR_ANYEDGE,
+        };
+        gpio_config(&io);
+        gpio_isr_handler_add(ENC_A[i], enc_isr, (void *)(intptr_t)i);
+        gpio_isr_handler_add(ENC_B[i], enc_isr, (void *)(intptr_t)i);
+    }
+}
+
+/* letu.enc(no) -> 累计计数（1..4，可正可负） */
+static mp_obj_t letu_enc(mp_obj_t no_in)
+{
+    int no = (int)mp_obj_get_int(no_in);
+    if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
+    enc_init_once();
+    return mp_obj_new_int((mp_int_t)s_enc[no - 1]);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(letu_enc_obj, letu_enc);
+
+/* letu.enc_reset() 全部清零；letu.enc_reset(n) 只清某一个 */
+static mp_obj_t letu_enc_reset(size_t n_args, const mp_obj_t *args)
+{
+    enc_init_once();
+    if (n_args == 0) {
+        for (int i = 0; i < ENC_N; i++) s_enc[i] = 0;
+    } else {
+        int no = (int)mp_obj_get_int(args[0]);
+        if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
+        s_enc[no - 1] = 0;
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_reset_obj, 0, 1, letu_enc_reset);
+
+/* letu.enc_sign(no, s)：s=1 保持，s=-1 计数取反，用来现场纠正转向 */
+static mp_obj_t letu_enc_sign_set(mp_obj_t no_in, mp_obj_t s_in)
+{
+    int no = (int)mp_obj_get_int(no_in);
+    if (no < 1 || no > ENC_N) mp_raise_ValueError(MP_ERROR_TEXT("enc 1..4"));
+    s_enc_sign[no - 1] = mp_obj_get_int(s_in) < 0 ? -1 : 1;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(letu_enc_sign_obj, letu_enc_sign_set);
+
 /* ---------------- 长按 D46 中断运行中的 Python 任务 ----------------
  * 纯 Python 打不断正在跑的循环（Pin.irq 里 raise、micropython.schedule 里 raise
  * 都只是打印异常，循环照跑），正确入口是 mp_sched_keyboard_interrupt()：
@@ -215,6 +297,10 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_stop),     MP_ROM_PTR(&letu_stop_obj) },
     { MP_ROM_QSTR(MP_QSTR_dir),      MP_ROM_PTR(&letu_dir_obj) },
     { MP_ROM_QSTR(MP_QSTR_abort),    MP_ROM_PTR(&letu_abort_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc),         MP_ROM_PTR(&letu_enc_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_reset),   MP_ROM_PTR(&letu_enc_reset_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },   /* 原库口径：每圈 1040 计数 */
     { MP_ROM_QSTR(MP_QSTR_M1),       MP_ROM_INT(1) },
     { MP_ROM_QSTR(MP_QSTR_M2),       MP_ROM_INT(2) },
     { MP_ROM_QSTR(MP_QSTR_M3),       MP_ROM_INT(3) },
