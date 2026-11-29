@@ -50,8 +50,11 @@ def _install():
         f = open(p, "w")
         f.write(src)
         f.close()                      # 必须关，否则内容还留在缓存里
-        if os.stat(p)[6] != len(src):
-            return "写 %s 大小不符" % p
+        f = open(p)
+        back = f.read()
+        f.close()
+        if back != src:                # 按内容回读比对（按字符数比会因中文多字节误判）
+            return "写 %s 校验失败" % p
         os.remove("/main.py")
         return "装成 %s" % p
     except Exception as e:
