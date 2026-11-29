@@ -201,8 +201,10 @@ static volatile uint8_t s_prev[4] = {0, 0, 0, 0};
  */
 static int s_pcnt_err[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
 static bool s_pcnt_ok = false;
+static int32_t s_pcnt_last[4] = {0, 0, 0, 0};   /* 上次读到的计数器值（不清零，只在接近限值时清） */
 #define PCNT_H_LIM_V  32000
 #define PCNT_L_LIM_V  (-32000)
+#define PCNT_CLEAR_TH 20000     /* 超过这个绝对值才清零：满速 5ms 约 450，20ms 也不到 1800，余量足够 */
 
 static bool pcnt_poll_setup(void)
 {
@@ -242,6 +244,7 @@ static bool pcnt_poll_setup(void)
         pcnt_counter_clear(u);
         pcnt_counter_resume(u);
         s_pcnt_err[i] = 0;
+        s_pcnt_last[i] = 0;
     }
     return true;
 }
@@ -801,10 +804,17 @@ static void sensor_task_publish(void)
     portENTER_CRITICAL(&s_snap_mux);
     for (int i = 0; i < ENC_N; i++) {
         if (s_pcnt_ok) {
+            /* 不清零读：算与上次的差值，只有接近 ±32000 才清零，
+             * 避免每 5ms 清零时撞掉一个正在到来的脉冲（那会系统性少计）。 */
             int16_t v = 0;
             pcnt_get_counter_value((pcnt_unit_t)i, &v);
-            pcnt_counter_clear((pcnt_unit_t)i);
-            s_enc_acc[i] += v;
+            int32_t d = (int32_t)v - s_pcnt_last[i];
+            s_pcnt_last[i] = (int32_t)v;
+            s_enc_acc[i] += d;
+            if (v > PCNT_CLEAR_TH || v < -PCNT_CLEAR_TH) {
+                pcnt_counter_clear((pcnt_unit_t)i);
+                s_pcnt_last[i] = 0;
+            }
         } else {
             s_enc_acc[i] = s_enc[i];
         }
@@ -949,6 +959,7 @@ static mp_obj_t letu_enc_reset(size_t n_args, const mp_obj_t *args)
             int16_t dummy = 0;
             pcnt_get_counter_value((pcnt_unit_t)i, &dummy);
             pcnt_counter_clear((pcnt_unit_t)i);
+            s_pcnt_last[i] = 0;
         }
         s_enc_acc[i] = 0;
         s_enc[i] = 0;
