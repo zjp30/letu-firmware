@@ -20,6 +20,7 @@ static const int M_IN1[4] = {5, 7, 21, 11};
 static const int M_IN2[4] = {6, 38, 10, 12};
 static bool  s_dir[4]  = {true, true, true, true};
 static int8_t s_ch[4][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
+static int s_dbg[6] = {0, 0, 0, 0, 0, 0};   /* 调试：0=timer 返回值 1=首通道 2=末通道 3/4=ch0/ch1 当前 duty */
 
 static void pwm_init_once(void)
 {
@@ -32,7 +33,7 @@ static void pwm_init_once(void)
         .freq_hz         = PWM_FREQ_HZ,
         .clk_cfg         = LEDC_AUTO_CLK,
     };
-    ledc_timer_config(&tim);
+    s_dbg[0] = (int)ledc_timer_config(&tim);
 
     int ch = 0;
     for (int m = 0; m < 4; m++) {
@@ -47,7 +48,9 @@ static void pwm_init_once(void)
                 .duty       = 0,
                 .hpoint     = 0,
             };
-            ledc_channel_config(&ccfg);
+            int err = (int)ledc_channel_config(&ccfg);
+            if (ch == 0) s_dbg[1] = err;
+            if (ch == 7) s_dbg[2] = err;
             s_ch[m][k] = (int8_t)ch;
             ch++;
         }
@@ -95,6 +98,20 @@ static mp_obj_t letu_motor(mp_obj_t no_in, mp_obj_t spd_in)
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(letu_motor_obj, letu_motor);
+
+/* letu.pwminfo() -> (timer_err, ch0_err, ch7_err, duty_ch0, duty_ch1)  现场排障用 */
+static mp_obj_t letu_pwminfo(void)
+{
+    pwm_init_once();
+    int d0 = (s_ch[0][0] >= 0) ? (int)ledc_get_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)s_ch[0][0]) : -1;
+    int d1 = (s_ch[0][1] >= 0) ? (int)ledc_get_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)s_ch[0][1]) : -1;
+    mp_obj_t t[5] = {
+        mp_obj_new_int(s_dbg[0]), mp_obj_new_int(s_dbg[1]), mp_obj_new_int(s_dbg[2]),
+        mp_obj_new_int(d0), mp_obj_new_int(d1),
+    };
+    return mp_obj_new_tuple(5, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_pwminfo_obj, letu_pwminfo);
 
 /* ---------------- letu.run12(l, r) ---------------- */
 static mp_obj_t letu_run12(mp_obj_t l_in, mp_obj_t r_in)
@@ -297,6 +314,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_stop),     MP_ROM_PTR(&letu_stop_obj) },
     { MP_ROM_QSTR(MP_QSTR_dir),      MP_ROM_PTR(&letu_dir_obj) },
     { MP_ROM_QSTR(MP_QSTR_abort),    MP_ROM_PTR(&letu_abort_obj) },
+    { MP_ROM_QSTR(MP_QSTR_pwminfo),  MP_ROM_PTR(&letu_pwminfo_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc),         MP_ROM_PTR(&letu_enc_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_reset),   MP_ROM_PTR(&letu_enc_reset_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
