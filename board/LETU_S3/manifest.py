@@ -18,4 +18,5 @@ freeze("$(BOARD_DIR)/frozen", (
     "cn_font.py",
     "menu.py",
     "ble_repl.py",
+    "motorrun.py",
 ))
