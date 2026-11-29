@@ -461,6 +461,7 @@ static volatile uint32_t s_mpu_err = 0;
 
 static bool  s_gyro_ok = false;
 static int   s_gyro_err = 0;       /* init 失败时的 i2c 错误码 */
+static int   s_last_i2c_err = 0;   /* 最近一次 cmd_begin 返回码 */
 static uint8_t s_gyro_who = 0;
 static bool  s_gz_inv = true;      /* 与原库 gyroZInvert 默认值一致 */
 static float s_gbias[3] = {0.0f, 0.0f, 0.0f};
@@ -479,6 +480,7 @@ static bool mpu_write_reg(uint8_t reg, uint8_t val)
     i2c_master_stop(c);
     esp_err_t e = i2c_master_cmd_begin(I2C_NUM_0, c, pdMS_TO_TICKS(20));
     i2c_cmd_link_delete(c);
+    s_last_i2c_err = (int)e;
     return e == ESP_OK;
 }
 
@@ -496,8 +498,46 @@ static bool mpu_burst(uint8_t reg, uint8_t *buf, int n)
     i2c_master_stop(c);
     esp_err_t e = i2c_master_cmd_begin(I2C_NUM_0, c, pdMS_TO_TICKS(20));
     i2c_cmd_link_delete(c);
+    s_last_i2c_err = (int)e;
     return e == ESP_OK;
 }
+
+/* letu.i2c_probe([addr=0x68]) -> (addr_only_err, whoami_err, whoami_val)
+ * 用来分清两件事：
+ *   addr_only_err == 259 (ESP_ERR_INVALID_STATE) -> legacy 驱动没装（MicroPython 用的是新驱动）
+ *   addr_only_err == 0   但 whoami 失败          -> 器件没响应（接线/供电）
+ */
+static mp_obj_t letu_i2c_probe(size_t n_args, const mp_obj_t *args)
+{
+    int addr = (n_args > 0) ? (int)mp_obj_get_int(args[0]) : MPU_ADDR;
+    uint8_t val = 0;
+
+    i2c_cmd_handle_t c = i2c_cmd_link_create();
+    i2c_master_start(c);
+    i2c_master_write_byte(c, (addr << 1) | I2C_MASTER_WRITE, true);
+    i2c_master_stop(c);
+    esp_err_t e1 = i2c_master_cmd_begin(I2C_NUM_0, c, pdMS_TO_TICKS(20));
+    i2c_cmd_link_delete(c);
+
+    esp_err_t e2 = (esp_err_t)0x7fffffff;
+    uint8_t reg = 0x75;
+    if (e1 == ESP_OK) {
+        i2c_cmd_handle_t d = i2c_cmd_link_create();
+        i2c_master_start(d);
+        i2c_master_write_byte(d, (addr << 1) | I2C_MASTER_WRITE, true);
+        i2c_master_write_byte(d, reg, true);
+        i2c_master_start(d);
+        i2c_master_write_byte(d, (addr << 1) | I2C_MASTER_READ, true);
+        i2c_master_read(d, &val, 1, I2C_MASTER_NACK);
+        i2c_master_stop(d);
+        e2 = i2c_master_cmd_begin(I2C_NUM_0, d, pdMS_TO_TICKS(20));
+        i2c_cmd_link_delete(d);
+    }
+    s_last_i2c_err = (int)e1;
+    mp_obj_t r[3] = { mp_obj_new_int((mp_int_t)e1), mp_obj_new_int((mp_int_t)e2), mp_obj_new_int(val) };
+    return mp_obj_new_tuple(3, r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_i2c_probe_obj, 0, 1, letu_i2c_probe);
 
 /* 读 14 字节原始数据：[ax,ay,az,temp,gx,gy,gz]，大端 */
 static bool mpu_fetch(int16_t out[7])
@@ -565,11 +605,17 @@ static mp_obj_t letu_gyro_init(size_t n_args, const mp_obj_t *args)
     s_gyro_err = 0;
 
     uint8_t who = 0;
-    if (!mpu_burst(MPU_REG_WHOAMI, &who, 1)) { s_gyro_err = -2; return mp_obj_new_int(-2); }
+    if (!mpu_burst(MPU_REG_WHOAMI, &who, 1)) {
+        s_gyro_err = s_last_i2c_err;       /* 真实 esp_err：259=驱动没装，其他=器件无响应 */
+        return mp_obj_new_int(-2);
+    }
     s_gyro_who = who;
     if ((who & 0x7E) != 0x68) { s_gyro_err = -1; return mp_obj_new_int(-1); }
 
-    if (!mpu_write_reg(MPU_REG_PWR, 0x01)) { s_gyro_err = -2; return mp_obj_new_int(-2); }
+    if (!mpu_write_reg(MPU_REG_PWR, 0x01)) {
+        s_gyro_err = s_last_i2c_err;
+        return mp_obj_new_int(-2);
+    }
     vTaskDelay(pdMS_TO_TICKS(50));
     mpu_write_reg(MPU_REG_SMPLRT, 0x00);
     mpu_write_reg(MPU_REG_CONFIG, (uint8_t)(dlpf & 0x07));
@@ -772,6 +818,8 @@ static void letu_sensor_task(void *arg)
 {
     (void)arg;
     TickType_t last = xTaskGetTickCount();
+    const TickType_t period = pdMS_TO_TICKS(SENSOR_PERIOD_MS) > 0
+                              ? pdMS_TO_TICKS(SENSOR_PERIOD_MS) : 1;
     int64_t expect = esp_timer_get_time();
     s_mpu_last_us = expect;
 
@@ -806,7 +854,7 @@ static void letu_sensor_task(void *arg)
         if (work > s_work_max_us) s_work_max_us = work;
         s_loops++;
 
-        vTaskDelayUntil(&last, pdMS_TO_TICKS(SENSOR_PERIOD_MS));
+        vTaskDelayUntil(&last, period);
 
         expect += (int64_t)SENSOR_PERIOD_MS * 1000;
         int64_t now = esp_timer_get_time();
@@ -950,6 +998,13 @@ static mp_obj_t letu_light4(size_t n_args, const mp_obj_t *args)
     return mp_obj_new_tuple(4, r);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light4_obj, 0, 1, letu_light4);
+
+/* letu.tick_hz() -> FreeRTOS tick 频率（100 表示 pdMS_TO_TICKS(5)==0，采样任务会空转） */
+static mp_obj_t letu_tick_hz(void)
+{
+    return mp_obj_new_int(configTICK_RATE_HZ);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_tick_hz_obj, letu_tick_hz);
 
 /* letu.task_stats() -> (started, period_ms, loops, jitter_max_us, work_max_us, mpu_err) */
 static mp_obj_t letu_task_stats(void)
@@ -1173,6 +1228,8 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_beep),        MP_ROM_PTR(&letu_beep_obj) },
     { MP_ROM_QSTR(MP_QSTR_selftest),    MP_ROM_PTR(&letu_selftest_obj) },
     { MP_ROM_QSTR(MP_QSTR_task_stats),  MP_ROM_PTR(&letu_task_stats_obj) },
+    { MP_ROM_QSTR(MP_QSTR_tick_hz),     MP_ROM_PTR(&letu_tick_hz_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_probe),   MP_ROM_PTR(&letu_i2c_probe_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },
     { MP_ROM_QSTR(MP_QSTR_SENSOR_MS),   MP_ROM_INT(SENSOR_PERIOD_MS) },
