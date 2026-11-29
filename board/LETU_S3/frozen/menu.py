@@ -775,9 +775,41 @@ def _bus_recover():
     time.sleep_us(5)
 
 
+PANEL_RETRY_MS = 60000       # 开机后这段时间内持续补初始化（面板没有读回通道，喂到它亮）
+PANEL_RETRY_STEP = 500       # 补一次的间隔
+_PANEL_END = 0               # 重试窗口结束时刻（ticks）
+_PANEL_NEXT = 0              # 下一次重试的时刻
+_PANEL_SEQ = ()              # 面板初始化命令序列
+_PANEL_N = 0                 # 已重试次数
+
+
+def _panel_retry_tick():
+    """开机后 PANEL_RETRY_MS 内周期性重发初始化 + 重绘当前帧。
+    实测：面板上电后要远晚于 130ms 才吃得住初始化，某次开机会整块黑；
+    但跑起来以后重发一次 init + 重绘就能亮（不用按 RST）。所以这里一直喂到亮为止，
+    不需要检测（面板没有读回通道）。"""
+    global _PANEL_NEXT, _PANEL_N
+    if not _PANEL_SEQ:
+        return
+    now = time.ticks_ms()
+    if time.ticks_diff(_PANEL_END, now) <= 0:
+        return
+    if time.ticks_diff(_PANEL_NEXT, now) > 0:
+        return
+    _PANEL_NEXT = time.ticks_add(now, PANEL_RETRY_STEP)
+    _PANEL_N += 1
+    try:
+        for _c in _PANEL_SEQ:
+            oled._cmd(_c)
+        oled.show()              # 重绘当前帧（init 会把寻址打回页0）
+    except Exception:
+        pass
+    if time.ticks_diff(_PANEL_END, time.ticks_ms()) <= PANEL_RETRY_STEP:
+        _blog("panel retry n=%d" % _PANEL_N)
+
+
 def _boot_display():
-    """冷上电加固：等电源稳定 -> 反复扫 0x3C（每 4 次做一次总线恢复并重建 I2C）。
-    "断电放一会再上电屏幕不亮、按复位才好" 就是这一层要解决的。
+    """冷上电：等电源稳定 -> 反复扫 0x3C（每 4 次做一次总线恢复并重建 I2C）。
     注意：这个 port 的 I2C 对象没有 deinit()，重建 = 直接再构造一个。
     返回 (i2c, attempt, cost_ms)"""
     t0 = time.ticks_ms()
@@ -818,7 +850,7 @@ def make_home():
 
 
 def run():
-    global oled, i2c, KEYS
+    global oled, i2c, KEYS, _PANEL_END, _PANEL_NEXT, _PANEL_SEQ
     i2c, _att, _cost = _boot_display()
     oled = sh1106.SH1106(i2c, addr=OLED_ADDR, font=True, ctrl=OLED_CTRL)
     # 冷上电时面板可能没吃到第一遍初始化命令，隔一下再补一遍（重复发无害）
@@ -827,12 +859,22 @@ def run():
         _seq = sh1106._CMD_INIT_SH1106 if OLED_CTRL == "sh1106" else sh1106._CMD_INIT_SSD1306
         if OLED_CTRL == "sh1106":
             # 0xE2 = SH1106 软件复位：让面板状态机重跑一次内部 POR。
-            # 断电久置后上电偶发黑屏，靠这条比单纯延时可靠。
             oled._cmd(0xE2)
             time.sleep_ms(80)
         for _c in _seq:
             oled._cmd(_c)
         time.sleep_ms(20)
+    except Exception:
+        pass
+    # 之后 60 秒内持续补初始化 + 重绘，面板什么时候吃住了就什么时候亮。
+    # 序列里去掉 0xAE（关显示），否则每次重发都会闪一下。
+    try:
+        _PANEL_SEQ = tuple(c for c in _seq if c != 0xAE)
+    except Exception:
+        _PANEL_SEQ = ()
+    try:
+        _PANEL_END = time.ticks_add(time.ticks_ms(), PANEL_RETRY_MS)
+        _PANEL_NEXT = time.ticks_add(time.ticks_ms(), PANEL_RETRY_STEP)
     except Exception:
         pass
     load_vol()                       # 恢复上次的音量档
@@ -893,6 +935,7 @@ def run():
         while True:
             key = k.poll()
             if not key:
+                _panel_retry_tick()
                 time.sleep_ms(20)
                 continue
             if key == "back":
@@ -929,6 +972,7 @@ def run():
         while True:
             key = k.poll()
             if not key:
+                _panel_retry_tick()
                 time.sleep_ms(20)
                 continue
             if key == "up":
