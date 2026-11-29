@@ -181,10 +181,14 @@ static volatile int32_t s_enc[4] = {0, 0, 0, 0};
 static int8_t s_enc_sign[4] = {-1, 1, -1, 1};
 static bool s_enc_ready = false;
 static int s_enc_dbg[3] = {0, 0, 0};   /* 0=install 返回码 1=A 通道 add 返回码 2=B 通道 add 返回码 */
+static volatile int32_t s_hits[8] = {0, 0, 0, 0, 0, 0, 0, 0};   /* 每个针脚的中断命中次数 */
+static int s_add_err[8] = {0, 0, 0, 0, 0, 0, 0, 0};             /* 每个针脚的 add 返回码 */
 
 static void IRAM_ATTR enc_isr(void *arg)
 {
-    int idx = (int)(intptr_t)arg;
+    int slot = (int)(intptr_t)arg;          /* slot = 通道 * 2 + 相位(0=A,1=B) */
+    int idx = slot >> 1;
+    s_hits[slot]++;
     int a = gpio_get_level(ENC_A[idx]);
     int b = gpio_get_level(ENC_B[idx]);
     s_enc[idx] += ((a == b) ? 1 : -1) * s_enc_sign[idx];
@@ -206,11 +210,27 @@ static void enc_init_once(void)
             .intr_type    = GPIO_INTR_ANYEDGE,
         };
         gpio_config(&io);
-        int ea = (int)gpio_isr_handler_add(ENC_A[i], enc_isr, (void *)(intptr_t)i);
-        int eb = (int)gpio_isr_handler_add(ENC_B[i], enc_isr, (void *)(intptr_t)i);
+        int ea = (int)gpio_isr_handler_add(ENC_A[i], enc_isr, (void *)(intptr_t)(i * 2));
+        int eb = (int)gpio_isr_handler_add(ENC_B[i], enc_isr, (void *)(intptr_t)(i * 2 + 1));
+        s_add_err[i * 2] = ea;
+        s_add_err[i * 2 + 1] = eb;
         if (i == 0) { s_enc_dbg[1] = ea; s_enc_dbg[2] = eb; }
     }
 }
+
+/* letu.encinfo() -> (install_err, [add_err 8], [hits 8]) */
+static mp_obj_t letu_encinfo(void)
+{
+    enc_init_once();
+    mp_obj_t aerr[8], hits[8];
+    for (int i = 0; i < 8; i++) {
+        aerr[i] = mp_obj_new_int(s_add_err[i]);
+        hits[i] = mp_obj_new_int((mp_int_t)s_hits[i]);
+    }
+    mp_obj_t r[3] = { mp_obj_new_int(s_enc_dbg[0]), mp_obj_new_list(8, aerr), mp_obj_new_list(8, hits) };
+    return mp_obj_new_tuple(3, r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_encinfo_obj, letu_encinfo);
 
 /* ---------------- 自检：把某个空闲引脚做成输出自己翻转，用同一套 GPIO ISR 数边沿 ----------------
  * letu.selftest(pin=45, n=100) -> (install_err, add_err, isr_cnt)，期望 isr_cnt == 2*n
@@ -373,6 +393,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_enc_reset),   MP_ROM_PTR(&letu_enc_reset_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_sign),    MP_ROM_PTR(&letu_enc_sign_obj) },
     { MP_ROM_QSTR(MP_QSTR_encdbg),      MP_ROM_PTR(&letu_encdbg_obj) },
+    { MP_ROM_QSTR(MP_QSTR_encinfo),     MP_ROM_PTR(&letu_encinfo_obj) },
     { MP_ROM_QSTR(MP_QSTR_selftest),    MP_ROM_PTR(&letu_selftest_obj) },
     { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },   /* 原库口径：每圈 1040 计数 */
     { MP_ROM_QSTR(MP_QSTR_M1),       MP_ROM_INT(1) },
