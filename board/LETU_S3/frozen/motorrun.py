@@ -68,7 +68,8 @@ def _value(group, sid):
     span = hi - lo
     if span <= 0:
         return 0
-    raw = letu.adc(sid, group)
+    # letu.light 走 core0 的 5ms 快照（单次几 us），比 letu.adc 的 11 次现采（~610us）快两个数量级
+    raw = letu.light(sid, group)
     if raw < 0:
         return -1
     v = int((raw - lo) * 100 / span)
