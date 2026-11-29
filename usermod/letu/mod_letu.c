@@ -242,12 +242,17 @@ static bool pcnt_setup(void)
     return true;
 }
 
-/* 读硬件计数器并做 int16 差分累加，返回 64 位累计值 */
+/* 读硬件计数器并做回绕补偿后累加到 64 位
+ * 硬件是 16 位有符号计数器，到 +32767/-32768 会回绕，直接做 int16 相减会把一整圈算成 ±1，
+ * 所以先按 int32 算差值，超出 ±32767 的按 65536 修正（两次读取之间不会超过 65536 计数即可）。
+ */
 static int64_t pcnt_read(int idx)
 {
     int16_t v = 0;
     pcnt_get_counter_value((pcnt_unit_t)idx, &v);
-    int16_t delta = (int16_t)(v - s_pcnt_last[idx]);
+    int32_t delta = (int32_t)v - (int32_t)s_pcnt_last[idx];
+    if (delta > 32767) delta -= 65536;
+    else if (delta < -32768) delta += 65536;
     s_pcnt_total[idx] += delta;
     s_pcnt_last[idx] = v;
     return s_pcnt_total[idx];
