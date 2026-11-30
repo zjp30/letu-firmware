@@ -263,6 +263,55 @@ def icon_info(fb, x, y, s, c=1):
     fb.fill_rect(cx - max(1, s // 12), cy + 1, max(2, s // 6), s // 3, c)
 
 
+# 4×7 点阵数字（每行 4 位掩码）：任务格里直接把序号画进方框
+_NUM_SEG = (
+    (0x6, 0x9, 0x9, 0x9, 0x9, 0x9, 0x6),   # 0
+    (0x2, 0x6, 0x2, 0x2, 0x2, 0x2, 0x7),   # 1
+    (0x6, 0x9, 0x1, 0x2, 0x4, 0x8, 0xF),   # 2
+    (0xF, 0x1, 0x2, 0x1, 0x1, 0x9, 0x6),   # 3
+    (0x2, 0x6, 0xA, 0xA, 0xF, 0x2, 0x2),   # 4
+    (0xF, 0x8, 0xE, 0x1, 0x1, 0x9, 0x6),   # 5
+    (0x6, 0x8, 0xE, 0x9, 0x9, 0x9, 0x6),   # 6
+    (0xF, 0x1, 0x2, 0x4, 0x4, 0x4, 0x4),   # 7
+    (0x6, 0x9, 0x9, 0x6, 0x9, 0x9, 0x6),   # 8
+    (0x6, 0x9, 0x9, 0x7, 0x1, 0x1, 0x6),   # 9
+)
+
+
+def _draw_digits(fb, x, y, s, c, n):
+    """在 s×s 区域里居中画数字 n（1~2 位），按行画横线，比逐点点亮快。"""
+    txt = str(n)
+    w = 4 * len(txt) + (len(txt) - 1)
+    ox = x + (s - w) // 2
+    oy = y + (s - 7) // 2
+    for k in range(len(txt)):
+        d = ord(txt[k]) - 48
+        if d < 0 or d > 9:
+            continue
+        rows = _NUM_SEG[d]
+        bx = ox + k * 5
+        for r in range(7):
+            m = rows[r]
+            run = -1
+            for bit in range(4):
+                on = (m >> (3 - bit)) & 1
+                if on and run < 0:
+                    run = bit
+                elif not on and run >= 0:
+                    fb.hline(bx + run, oy + r, bit - run, c)
+                    run = -1
+            if run >= 0:
+                fb.hline(bx + run, oy + r, 4 - run, c)
+
+
+def icon_task_no(n):
+    """任务格图标：方框 + 框内任务序号（默认「方框里显示 N」，不再用列表图标）。"""
+    def _draw(fb, x, y, s, c=1):
+        fb.rect(x, y, s, s, c)
+        _draw_digits(fb, x + 1, y + 1, s - 2, c, n)
+    return _draw
+
+
 class Keys:
     def __init__(self):
         self.up = Pin(KEY_UP, Pin.IN, Pin.PULL_UP)
@@ -1157,10 +1206,10 @@ def run():
         items = []
         for i in range(1, TASK_MAX + 1):
             if task_exists(i):
-                # 默认还是“任务N”+列表图标；积木里填了 4 字备注就用备注顶替“任务N”，
-                # 图标保留，位置不变，学生一眼能看出这是哪个格子。
+                # 图标固定是“方框里显示任务序号 N”；文字默认“任务N”，
+                # 积木里填了 4 字备注就用备注顶替。
                 lab = task_label(i)
-                items.append((lab if lab else "任务%d" % i, icon_list,
+                items.append((lab if lab else "任务%d" % i, icon_task_no(i),
                               (lambda n=i: choose_task(n))))
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
