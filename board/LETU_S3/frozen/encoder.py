@@ -49,6 +49,46 @@ def InitGyro(invert=True, dlpf=0):
     return r
 
 
+_gyro_ready = False
+_gyro_invert = True
+
+
+def ensureGyro(invert=None):
+    """惰性初始化（Mixly 里"陀螺仪倒置/校准/偏航归零"三块共用）。
+    第一次调用做 InitI2C + InitGyro（含约 0.5s 静止零偏标定），之后只改方向；
+    invert 传 True/False 时同时设置倒置方向。返回 0 成功。"""
+    global _gyro_ready, _gyro_invert
+    if invert is not None:
+        _gyro_invert = bool(invert)
+        try:
+            letu.gyro_invert(1 if _gyro_invert else 0)
+        except Exception:
+            pass
+    if _gyro_ready:
+        return 0
+    r = InitGyro(_gyro_invert)
+    _gyro_ready = (r == 0)
+    return r
+
+
+def calibGyro():
+    """陀螺仪零偏校准：小车必须静止，约 0.5s 阻塞。返回 0 成功。"""
+    r = ensureGyro()
+    if r != 0:
+        return r
+    try:
+        letu.gyro_bias_update()
+    except Exception:
+        pass
+    return r
+
+
+def resetYaw():
+    """偏航角归零：把当前朝向记作 0°。"""
+    ensureGyro()
+    letu.yaw_reset(0.0)
+
+
 def SetFourWheel(on):
     """0=原库行为(只驱动 M1/M2)；1=四轮同驱（麦轮车用）"""
     global _four_wheel
