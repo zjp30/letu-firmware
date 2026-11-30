@@ -941,9 +941,11 @@ def run():
         items = []
         for i in range(1, TASK_MAX + 1):
             if task_exists(i):
-                # 格子里只放积木里填的 4 字备注（去掉了原来的列表图标）；
-                # 没填备注就是空格子。
-                items.append((task_label(i), None, (lambda n=i: choose_task(n))))
+                # 默认还是“任务N”+列表图标；积木里填了 4 字备注就用备注顶替“任务N”，
+                # 图标保留，位置不变，学生一眼能看出这是哪个格子。
+                lab = task_label(i)
+                items.append((lab if lab else "任务%d" % i, icon_list,
+                              (lambda n=i: choose_task(n))))
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
         return GridView(items, "选择任务", "当前%d" % cur_task())
