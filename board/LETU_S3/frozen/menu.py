@@ -540,6 +540,103 @@ def gyro_test():
     return MsgPage(["陀螺仪 OK @0x%02X" % a, name, line])
 
 
+def gyro_open():
+    """找陀螺仪并唤醒，返回 (地址, LSB/(deg/s))；没找到返回 None。
+
+    ±2000 deg/s 量程对应 16.4 LSB/(deg/s)，和库里的换算一致。"""
+    for a in GYRO_ADDRS:
+        try:
+            i2c.readfrom_mem(a, 0x75, 1)
+        except Exception:
+            continue
+        try:
+            i2c.writeto_mem(a, 0x6B, b"\x00")      # PWR_MGMT_1：退出睡眠
+            i2c.writeto_mem(a, 0x1B, b"\x18")      # GYRO_CONFIG：±2000 deg/s
+            time.sleep_ms(30)
+        except Exception:
+            pass
+        return a, 16.4
+    return None
+
+
+def gyro_yaw():
+    """内置测试 → 陀螺仪：实时显示 Z 轴积分出来的偏航角 yaw。
+
+    确定键清零，长按确定返回；装反了（修改数据 → 陀螺倒置）会自动取反。"""
+    g = gyro_open()
+    if not g:
+        return MsgPage(["没找到陀螺仪", "查接线或供电", "I2C 0x68/0x69"])
+    a, lsb = g
+    sign = -1.0 if gyro_flipped() else 1.0
+    yaw = 0.0
+    t0 = time.ticks_ms()
+    while True:
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            return None
+        if key == "ok":
+            yaw = 0.0
+            t0 = time.ticks_ms()
+        now = time.ticks_ms()
+        dt = time.ticks_diff(now, t0) / 1000.0
+        t0 = now
+        if dt > 0.3:                    # 卡顿后别一次积一大截
+            dt = 0.3
+        try:
+            raw = i2c.readfrom_mem(a, 0x47, 2)     # GYRO_ZOUT_H / L
+            gz = (raw[0] << 8) | raw[1]
+            if gz >= 32768:
+                gz -= 65536
+        except Exception:
+            gz = 0
+        yaw += sign * (gz / lsb) * dt
+        oled.fill(0)
+        oled.ctext("yaw @0x%02X" % a, 2, 0, 1, 12)
+        oled.hline(0, 12, 128, 1)
+        oled.ctext("%.1f" % yaw, 8, 22, 1, 12)
+        oled.ctext("确定清零 长按返回", 2, 46, 1, 12)
+        oled.show()
+        time.sleep_ms(30)
+
+
+FLIP_FILE = "/gyro_flip.txt"
+
+
+def gyro_flipped():
+    """陀螺仪是否倒装（板子装反时 Z 轴方向相反）。修改数据 → 陀螺倒置 里选，存 /gyro_flip.txt。"""
+    try:
+        f = open(FLIP_FILE)
+        s = f.read()
+        f.close()
+        return s.strip() == "1"
+    except Exception:
+        return False
+
+
+def set_flip(v):
+    try:
+        f = open(FLIP_FILE, "w")
+        f.write("1" if v else "0")
+        f.close()                  # 必须 close，否则下次读到的还是旧值
+    except Exception:
+        pass
+    beep("ok")
+
+
+def flip_page():
+    """修改数据 → 陀螺倒置：两格选，标题右边显示当前状态。"""
+    cur = gyro_flipped()
+    return GridView([
+        ("正装", icon_box, (lambda: _flip_pick(False))),
+        ("倒置", icon_box, (lambda: _flip_pick(True))),
+    ], "陀螺仪方向", "当前" + ("倒置" if cur else "正装"))
+
+
+def _flip_pick(v):
+    set_flip(v)
+    return flip_page()             # 重画一页，标题上的“当前…”立刻跟着变
+
+
 VOL_NAMES = ("无声", "小声", "中声", "大声")
 
 
@@ -658,6 +755,39 @@ def task_exists(n):
 def choose_task(n):
     set_cur_task(n)
     return "PARENT:1"        # 跳回上一页，并把光标停在“运行任务”(第2项)上，方便直接按确定
+
+
+def clear_tasks():
+    """清空主控里的全部任务程序（/task/tN.py），并把当前任务游标复位。
+
+    系统设置 → 重置磁盘 → 清空任务；逐个文件删，删不掉的跳过，
+    最后把 /cur_task.txt 也删了，下次进“选择任务”回到任务1。"""
+    import os
+    n = 0
+    try:
+        for name in os.listdir(TASK_DIR):
+            if name.endswith(".py"):
+                try:
+                    os.remove(TASK_DIR + "/" + name)
+                    n += 1
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        os.remove(CUR_FILE)
+    except Exception:
+        pass
+    beep("done")
+    return MsgPage(["任务已清空", "删除 %d 个程序" % n, "确定 返回"])
+
+
+def reset_page():
+    """系统设置 → 重置磁盘：先摆一句话，选“清空任务”才真删，防误触。"""
+    return GridView([
+        ("清空任务", icon_data, clear_tasks),
+        ("取消", icon_info, None),
+    ], "重置磁盘", "确认?")
 
 
 def _abort_off():
@@ -959,7 +1089,7 @@ def run():
         ], "程序应用"),
         "test": GridView([
             ("编码器", icon_data, None),
-            ("陀螺仪", icon_info, gyro_test),
+            ("陀螺仪", icon_info, gyro_yaw),
             ("光电", icon_light, None),
             ("马达", icon_play, None),
         ], "内置测试"),
@@ -967,12 +1097,12 @@ def run():
             ("速度Kp", icon_data, None),
             ("速度Ki", icon_data, None),
             ("循迹阈值", icon_data, None),
-            ("陀螺零偏", icon_data, None),
+            ("陀螺倒置", icon_info, flip_page),
         ], "修改数据"),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
             ("语言", icon_list, None),
-            ("重置磁盘", icon_data, None),
+            ("重置磁盘", icon_data, reset_page),
             ("声音", icon_test, vol_page),
         ], "系统设置"),
     }
