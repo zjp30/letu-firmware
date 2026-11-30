@@ -599,10 +599,10 @@ def gyro_yaw():
         oled.fill(0)
         oled.ctext("MPU6050", 2, 0, 1, 12)
         oled.hline(0, 13, 128, 1)
-        oled.text("P%6.1f R%6.1f" % (pitch, roll), 0, 16, 1)
-        oled.text("Y%6.1f" % yaw, 0, 24, 1)
-        oled.text("T%6.1fC" % tp, 0, 32, 1)
-        oled.text("OK=ZERO HOLD:BK", 0, 48, 1)
+        oled.ctext("PIT %6.1f" % pitch, 2, 15, 1, 12)
+        oled.ctext("ROL %6.1f" % roll, 2, 27, 1, 12)
+        oled.ctext("YAW %6.1f" % yaw, 2, 39, 1, 12)
+        oled.ctext("TMP %6.1f" % tp, 2, 51, 1, 12)
         oled.show()
         time.sleep_ms(40)
 
@@ -652,12 +652,12 @@ def show_yaw():
         yaw = letu.yaw()
         gz = letu.gyro_z()
         oled.fill(0)
-        oled.ctext("Yaw", 2, 0, 1, 12)
-        oled.ctext("%.1f" % yaw, 40, 0, 1, 12)
+        oled.ctext_c("确定清零 长按返回", 0, 1, 12)
         oled.hline(0, 13, 128, 1)
-        oled.ctext("Z角速度", 2, 24, 1, 12)
-        oled.ctext("%.2f" % gz, 62, 24, 1, 12)
-        oled.ctext("确定清零 长按返回", 2, 46, 1, 12)
+        oled.ctext("YAW", 2, 20, 1, 12)
+        oled.ctext("%.1f" % yaw, 52, 20, 1, 12)
+        oled.ctext("GZ", 2, 42, 1, 12)
+        oled.ctext("%.2f" % gz, 52, 42, 1, 12)
         oled.show()
         time.sleep_ms(40)
 
@@ -1178,10 +1178,10 @@ def run():
             ("马达", icon_play, None),
         ], "内置测试"),
         "data": GridView([
-            ("速度Kp", icon_data, None),
-            ("速度Ki", icon_data, None),
-            ("循迹阈值", icon_data, None),
             ("陀螺仪", icon_info, gyro_page),
+            ("循迹阈值", icon_data, None),
+            ("速度KP", icon_data, None),
+            ("速度KD", icon_data, None),
         ], "修改数据"),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
