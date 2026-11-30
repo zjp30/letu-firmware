@@ -540,63 +540,98 @@ def gyro_test():
     return MsgPage(["陀螺仪 OK @0x%02X" % a, name, line])
 
 
-def gyro_open():
-    """找陀螺仪并唤醒，返回 (地址, LSB/(deg/s))；没找到返回 None。
+def _letu():
+    """C 层传感模块（usermod/letu）。拿不到就返回 None，页面走报错分支。"""
+    try:
+        import letu
+        return letu
+    except Exception:
+        return None
 
-    ±2000 deg/s 量程对应 16.4 LSB/(deg/s)，和库里的换算一致。"""
-    for a in GYRO_ADDRS:
+
+def _letu_sensor_up(letu):
+    """确保 core0 那个 5ms 采样任务在跑。
+
+    采样任务由“编码器初始化”连带启动（letu.enc() 内部 enc_init_once），
+    光调 gyro_init 只是写寄存器 + 标定，没这个任务 yaw 永远不动。"""
+    try:
+        letu.enc(1)
+    except Exception:
         try:
-            i2c.readfrom_mem(a, 0x75, 1)
-        except Exception:
-            continue
-        try:
-            i2c.writeto_mem(a, 0x6B, b"\x00")      # PWR_MGMT_1：退出睡眠
-            i2c.writeto_mem(a, 0x1B, b"\x18")      # GYRO_CONFIG：±2000 deg/s
-            time.sleep_ms(30)
+            letu.enc_reset()
         except Exception:
             pass
-        return a, 16.4
-    return None
 
 
 def gyro_yaw():
-    """内置测试 → 陀螺仪：实时显示 Z 轴积分出来的偏航角 yaw。
+    """内置测试 → 陀螺仪：直接用固件 C 层的 letu.yaw()。
 
-    确定键清零，长按确定返回；装反了（修改数据 → 陀螺倒置）会自动取反。"""
-    g = gyro_open()
-    if not g:
-        return MsgPage(["没找到陀螺仪", "查接线或供电", "I2C 0x68/0x69"])
-    a, lsb = g
-    sign = -1.0 if gyro_flipped() else 1.0
-    yaw = 0.0
-    t0 = time.ticks_ms()
+    C 侧 core0 5ms 采样任务里读 MPU6050，做了“上电 500 次静态标定 + 静止自动零偏修正”，
+    所以这里不要自己读 I2C 积分（那样没零偏、必然猛漂）。
+    进页面先 gyro_init 标定一次（约 0.5s，板子要保持不动）；确定键归零，长按返回。"""
+    letu = _letu()
+    if letu is None:
+        return MsgPage(["没有 letu 模块", "固件不对", "刷 LetuRobot 固件"])
+    _letu_sensor_up(letu)
+    inv = not gyro_flipped()
+    try:
+        letu.auto_bias(True)
+        r = letu.gyro_init(inv)
+    except Exception as e:
+        return MsgPage(["陀螺仪初始化失败", str(e)[:20]])
+    if r != 0:
+        return MsgPage(["陀螺仪没响应", "code %d" % r, "查 0x68 接线/供电"])
+    letu.yaw_reset(0.0)
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
             return None
         if key == "ok":
-            yaw = 0.0
-            t0 = time.ticks_ms()
-        now = time.ticks_ms()
-        dt = time.ticks_diff(now, t0) / 1000.0
-        t0 = now
-        if dt > 0.3:                    # 卡顿后别一次积一大截
-            dt = 0.3
-        try:
-            raw = i2c.readfrom_mem(a, 0x47, 2)     # GYRO_ZOUT_H / L
-            gz = (raw[0] << 8) | raw[1]
-            if gz >= 32768:
-                gz -= 65536
-        except Exception:
-            gz = 0
-        yaw += sign * (gz / lsb) * dt
+            letu.yaw_reset(0.0)
+        yaw = letu.yaw()
+        gz = letu.gyro_z()
         oled.fill(0)
-        oled.ctext("yaw @0x%02X" % a, 2, 0, 1, 12)
+        oled.ctext("yaw", 2, 0, 1, 12)
+        oled.ctext("%.1f" % yaw, 36, 0, 1, 12)
         oled.hline(0, 12, 128, 1)
-        oled.ctext("%.1f" % yaw, 8, 22, 1, 12)
+        oled.ctext("角速度", 2, 20, 1, 12)
+        oled.ctext("%.2f" % gz, 52, 20, 1, 12)
         oled.ctext("确定清零 长按返回", 2, 46, 1, 12)
         oled.show()
-        time.sleep_ms(30)
+        time.sleep_ms(40)
+
+
+def calib_bias():
+    """修改数据 → 陀螺仪 → 零偏校准：静止放好再按，重测 500 次（≈0.5s）。"""
+    letu = _letu()
+    if letu is None:
+        return MsgPage(["没有 letu 模块"])
+    _letu_sensor_up(letu)
+    try:
+        r = letu.gyro_bias_update()
+        b = letu.gyro_bias()
+    except Exception as e:
+        return MsgPage(["校准失败", str(e)[:20]])
+    if r != 0:
+        return MsgPage(["校准失败", "code %d" % r, "陀螺仪没响应"])
+    letu.yaw_reset(0.0)
+    return MsgPage(["零偏已校准", "z %.3f deg/s" % b[2], "yaw 已归零"])
+
+
+def show_bias():
+    """看当前零偏和陀螺仪状态（排查漂移用）。"""
+    letu = _letu()
+    if letu is None:
+        return MsgPage(["没有 letu 模块"])
+    _letu_sensor_up(letu)
+    try:
+        info = letu.gyro_info()
+        b = letu.gyro_bias()
+    except Exception as e:
+        return MsgPage(["读不到", str(e)[:20]])
+    return MsgPage(["零偏 deg/s",
+                    "x %.2f y %.2f" % (b[0], b[1]),
+                    "z %.3f" % b[2]])
 
 
 FLIP_FILE = "/gyro_flip.txt"
@@ -634,7 +669,28 @@ def flip_page():
 
 def _flip_pick(v):
     set_flip(v)
-    return flip_page()             # 重画一页，标题上的“当前…”立刻跟着变
+    letu = _letu()
+    if letu:
+        try:
+            letu.gyro_invert(not v)     # 倒置 → C 侧 s_gz_inv=False
+            letu.yaw_reset(0.0)
+        except Exception:
+            pass
+    return gyro_page()             # 重画一页，标题上的“当前…”立刻跟着变
+
+
+def gyro_page():
+    """修改数据 → 陀螺仪：装法（正装/倒置）+ 零偏校准 + 查看零偏。
+
+    全部落到 C 层：倒置改 s_gz_inv，校准调 gyro_bias_update()，
+    和 Mixly 里 letu 陀螺仪积木用的是同一套零偏，不会两套数打架。"""
+    cur = gyro_flipped()
+    return GridView([
+        ("正装", icon_box, (lambda: _flip_pick(False))),
+        ("倒置", icon_box, (lambda: _flip_pick(True))),
+        ("零偏校准", icon_data, calib_bias),
+        ("看零偏", icon_info, show_bias),
+    ], "陀螺仪", "当前" + ("倒置" if cur else "正装"))
 
 
 VOL_NAMES = ("无声", "小声", "中声", "大声")
@@ -1097,7 +1153,7 @@ def run():
             ("速度Kp", icon_data, None),
             ("速度Ki", icon_data, None),
             ("循迹阈值", icon_data, None),
-            ("陀螺倒置", icon_info, flip_page),
+            ("陀螺仪", icon_info, gyro_page),
         ], "修改数据"),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
