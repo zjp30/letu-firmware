@@ -61,13 +61,40 @@ def _install():
         return "安装失败 %r" % (e,)
 
 
+installed = False
 try:
-    _log(_install())
+    msg = _install()
+    installed = msg.startswith("装成")
+    _log(msg)
 except Exception as e:
     _log("install crash %r" % (e,))
 
+# /fw_new 是烧固件时随 vfs 一起写进来的标记：第一次上电响三声并删掉，
+# 之后就当普通开机，不再响。
+fw_new = False
+try:
+    os.stat("/fw_new")
+    fw_new = True
+except OSError:
+    fw_new = False
+
 try:
     import menu
+    if fw_new or installed:
+        try:
+            menu.load_vol()
+            menu.beep("done")          # 三声上扬：上传/刷机成功
+        except Exception:
+            pass
+        if fw_new:
+            try:
+                os.remove("/fw_new")
+            except Exception:
+                pass
+            _log("fw_new beep done")
+    if installed:
+        menu.BOOT_PAGE = "prog"        # 上传完程序直接停到“程序应用”二级页
+        _log("open prog page")
     menu.run()
 except Exception as e:
     _log("menu crash %r" % (e,))

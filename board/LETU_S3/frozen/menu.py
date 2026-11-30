@@ -41,6 +41,8 @@ except Exception:
     letu = None
 ABORT_OK = (letu is not None) and hasattr(letu, "abort")
 VER = "v2.2"          # 菜单版本（刷固件后可用串口日志确认跑的是哪一版）
+# boot.py 在“刚上传完程序”时会把它设成 "prog"，run() 就直接打开“程序应用”页
+BOOT_PAGE = None
 
 # ---------------- 蜂鸣器（GPIO45 无源蜂鸣器，软件方波驱动） ----------------
 # 为什么不用 machine.PWM：本固件 C 侧 letu 驱动用 LEDC 定时器0/通道0-7 做电机 PWM，
@@ -132,6 +134,12 @@ def beep(kind="press"):
             for _ in range(3):
                 _tone(1000, 65)
                 time.sleep_ms(35)
+        elif kind == "done":               # 上传成功：三声上扬（滴-滴-滴↗）
+            _tone(1800, 70)
+            time.sleep_ms(45)
+            _tone(2200, 70)
+            time.sleep_ms(45)
+            _tone(2700, 90)
         else:
             _tone(2500, 28)
     except Exception:
@@ -416,12 +424,15 @@ class GridView:
             sub = it[3] if len(it) > 3 else None
             col = 0 if on else 1
             if icon is None:
-                # 两行文字模式（任务名 + 占用大小）
+                # 纯文字格：任务备注放在格子正中（原来这里是 图标 + “任务N” 两行）
                 w = oled.cwidth(name, 12)
-                oled.ctext(name, x0 + (64 - w) // 2, y0 + 1, col, 12)
+                ty = y0 + (ch - 12) // 2
                 if sub:
+                    oled.ctext(name, x0 + (64 - w) // 2, y0 + 1, col, 12)
                     w2 = oled.cwidth(sub, 12)
                     oled.ctext(sub, x0 + (64 - w2) // 2, y0 + 14, col, 12)
+                else:
+                    oled.ctext(name, x0 + (64 - w) // 2, ty, col, 12)
             else:
                 icon(oled, x0 + (64 - isz) // 2, y0, isz, col)
                 w = oled.cwidth(name, 12)
@@ -930,8 +941,9 @@ def run():
         items = []
         for i in range(1, TASK_MAX + 1):
             if task_exists(i):
-                # 格子里显示积木里填的 4 字备注（空就只留图标），原来写死“任务N”。
-                items.append((task_label(i), icon_list, (lambda n=i: choose_task(n))))
+                # 格子里只放积木里填的 4 字备注（去掉了原来的列表图标）；
+                # 没填备注就是空格子。
+                items.append((task_label(i), None, (lambda n=i: choose_task(n))))
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
         return GridView(items, "选择任务", "当前%d" % cur_task())
@@ -1027,4 +1039,11 @@ def run():
                 interact(pages[("prog", "test", "data", "sys")[pg.sel]])
                 pg.draw(oled)
 
+    # 刚上传完程序：直接进“程序应用”的二级页（选择任务/运行任务/蓝牙下载/任务信息），
+    # 按一下确定就能进“选择任务”，不用再在一级菜单里找。
+    if BOOT_PAGE == "prog":
+        try:
+            interact(pages["prog"])
+        except Exception:
+            pass
     home()
