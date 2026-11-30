@@ -582,6 +582,7 @@ def gyro_yaw():
     if r != 0:
         return MsgPage(["陀螺仪没响应", "code %d" % r, "查 0x68 接线/供电"])
     letu.yaw_reset(0.0)
+    import math
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
@@ -589,17 +590,19 @@ def gyro_yaw():
         if key == "ok":
             letu.yaw_reset(0.0)
         yaw = letu.yaw()
-        gx, gy, gz = letu.gyro_xyz()
         ax, ay, az = letu.acc()
-        bz = letu.gyro_bias()[2]
         tp = letu.temp()
+        # 加速度反算姿态角（度）。本板 MPU6050 贴装在底面，平放时 az≈-1g，
+        # 所以 roll 用 -az 做分母，平放才显示 0 而不是 180。
+        pitch = math.atan2(-ax, math.sqrt(ay * ay + az * az)) * 57.2958
+        roll = math.atan2(ay, -az) * 57.2958
         oled.fill(0)
-        oled.text("YAW%8.1f" % yaw, 0, 0, 1)
-        oled.text("BZ%.3f GZ%.2f" % (bz, gz), 0, 8, 1)
-        oled.text("GX%.2f GY%.2f" % (gx, gy), 0, 16, 1)
-        oled.text("AX%.2f AY%.2f" % (ax, ay), 0, 24, 1)
-        oled.text("AZ%.2f T%.1f" % (az, tp), 0, 32, 1)
-        oled.text("OK=ZERO HOLD=BACK", 0, 40, 1)
+        oled.ctext("MPU6050", 2, 0, 1, 12)
+        oled.hline(0, 13, 128, 1)
+        oled.text("P%6.1f R%6.1f" % (pitch, roll), 0, 16, 1)
+        oled.text("Y%6.1f" % yaw, 0, 24, 1)
+        oled.text("T%6.1fC" % tp, 0, 32, 1)
+        oled.text("OK=ZERO HOLD:BK", 0, 48, 1)
         oled.show()
         time.sleep_ms(40)
 
@@ -648,12 +651,12 @@ def show_yaw():
             letu.yaw_reset(0.0)
         yaw = letu.yaw()
         gz = letu.gyro_z()
-        bz = letu.gyro_bias()[2]
         oled.fill(0)
         oled.ctext("Yaw", 2, 0, 1, 12)
         oled.ctext("%.1f" % yaw, 40, 0, 1, 12)
-        oled.hline(0, 12, 128, 1)
-        oled.ctext("GZ %.2f  BZ %.3f" % (gz, bz), 2, 22, 1, 12)
+        oled.hline(0, 13, 128, 1)
+        oled.ctext("Z角速度", 2, 24, 1, 12)
+        oled.ctext("%.2f" % gz, 62, 24, 1, 12)
         oled.ctext("确定清零 长按返回", 2, 46, 1, 12)
         oled.show()
         time.sleep_ms(40)
