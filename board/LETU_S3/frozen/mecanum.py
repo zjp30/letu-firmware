@@ -47,12 +47,12 @@ def _constrain(v, lo, hi):
 
 
 def _out4(m1, m2, m3, m4):
-    """下发四路电机。这台车右侧 M2/M4 是镜像安装，逻辑正 = 物理倒，必须取反。
-    实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转。"""
+    """四路一律同号下发，不在代码里取反。
+    这台车 M2/M4 的方向位已由 motorrun 默认设为反向（1,0,1,0），物理上四轮同向。"""
     letu.motor(1, int(m1))
-    letu.motor(2, -int(m2))
+    letu.motor(2, int(m2))
     letu.motor(3, int(m3))
-    letu.motor(4, -int(m4))
+    letu.motor(4, int(m4))
 
 class MecanumWheel:
     # ---- 常量，和 C++ 头文件一致 ----
