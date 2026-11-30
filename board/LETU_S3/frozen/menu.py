@@ -603,6 +603,38 @@ def task_path(n):
     return "%s/t%d.py" % (TASK_DIR, n)
 
 
+def task_label(n):
+    """读 /task/tN.py 头部的 TASK_LABEL = '备注'（积木里那个 4 字备注框）。
+
+    只读前几行（用 readline，避免按字节截断把汉字切坏）。
+    没有这一行或内容为空，返回空串 —— 菜单里就只显示图标、不显示文字。"""
+    try:
+        f = open(task_path(n))
+    except Exception:
+        return ""
+    try:
+        for _ in range(10):
+            line = f.readline()
+            if not line:
+                break
+            s = line.strip()
+            if not s.startswith("TASK_LABEL"):
+                continue
+            v = s.split("=", 1)[1].strip() if "=" in s else ""
+            if v[:1] in ("'", '"'):
+                q = v[0]
+                v = v[1:].split(q)[0]
+            return v[:4]
+        return ""
+    except Exception:
+        return ""
+    finally:
+        try:
+            f.close()
+        except Exception:
+            pass
+
+
 def task_exists(n):
     import os
     try:
@@ -858,6 +890,13 @@ def run():
     _PANEL_N = 0
     i2c, _att, _cost = _boot_display()
     oled = sh1106.SH1106(i2c, addr=OLED_ADDR, font=True, ctrl=OLED_CTRL)
+    # 菜单里要显示学生自己起的 4 字任务名，cn_font 只有固定几十个字，
+    # 所以把 12px 全量汉字库挂到菜单屏幕上（挂不上也不影响原有界面）。
+    try:
+        import hzkfont
+        hzkfont.attach(oled)
+    except Exception:
+        pass
     # 冷上电时面板可能没吃到第一遍初始化命令，隔一下再补一遍（重复发无害）
     time.sleep_ms(30)
     try:
@@ -891,7 +930,8 @@ def run():
         items = []
         for i in range(1, TASK_MAX + 1):
             if task_exists(i):
-                items.append(("任务%d" % i, icon_list, (lambda n=i: choose_task(n))))
+                # 格子里显示积木里填的 4 字备注（空就只留图标），原来写死“任务N”。
+                items.append((task_label(i), icon_list, (lambda n=i: choose_task(n))))
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
         return GridView(items, "选择任务", "当前%d" % cur_task())
