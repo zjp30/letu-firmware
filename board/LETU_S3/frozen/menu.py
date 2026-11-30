@@ -805,7 +805,9 @@ def task_label(n):
     except Exception:
         return ""
     try:
-        for _ in range(10):
+        # 生成的程序里 TASK_LABEL 一般在前 30 行内，但前置 import/初始化可能更长，
+        # 这里放宽到 80 行；读到 TASK_ID 之后再往后找也仍算有效。
+        for _ in range(80):
             line = f.readline()
             if not line:
                 break
