@@ -72,7 +72,11 @@ def _btlog(msg):
         with open(_BTLOG, "a") as f:
             f.write(str(msg) + "\n")
         if os.stat(_BTLOG)[6] > 3000:
-            os.remove(_BTLOG)
+            # 只留最后一段，不要整个删：整份删会把 start/adv/mtu 这些
+            # 前面的关键记录一起清掉，出问题时正好看不到原因。
+            txt = open(_BTLOG).read()
+            with open(_BTLOG, "w") as f:
+                f.write(txt[-1200:])
     except Exception:
         pass
 
@@ -143,25 +147,31 @@ def _send(data):
         return
     h = _conn if _conn is not None else 1
     n = _mtu
-    sent = 0
     for i in range(0, len(data), n):
         part = data[i:i + n]
-        try:
-            _ble.gatts_notify(h, _tx_handle, part)
-            sent += len(part)
-            if _conn is None:
-                _conn = h
-                _btlog("tx first OK h=%d mtu=%d" % (h, n))
-        except Exception as e:
-            # 没连接时按默认句柄试发必然报 -128（ENOTCONN），那是探测的正常结果，
-            # 不要写进日志把真正的故障刷掉。
-            if _conn is not None:
-                _btlog("tx FAIL @%d %r" % (i, e))
-            if _debug:
-                print("[tx] 失败 @%d: %r" % (i, e))
+        ok = False
+        for attempt in range(3):
+            try:
+                _ble.gatts_notify(h, _tx_handle, part)
+                ok = True
+                if _conn is None:
+                    _conn = h
+                    _btlog("tx first OK h=%d mtu=%d" % (h, n))
+                break
+            except Exception as e:
+                # OSError(12)=ENOMEM：协议栈的发送缓冲被写满了。
+                # 一个 50KB 脚本按 244 字节连续 notify 两百多包，中间不让一下
+                # 必然满；以前一报错就 break，长输出只能发出去开头一点点，
+                # 表现就是"连上了但串口里几乎没东西"。
+                if _conn is not None:
+                    _btlog("tx busy @%d try%d %r" % (i, attempt, e))
+                time.sleep_ms(40)
+        if not ok:
             break
+        # 每包之间让协议栈回收一次缓冲
+        time.sleep_ms(6)
     if _debug:
-        print("[tx] 通知 %d/%d 字节 mtu=%d" % (sent, len(data), n))
+        print("[tx] 通知 %d 字节 mtu=%d" % (len(data), n))
 
 
 _RESUME_FILE = "/ble_next.txt"
@@ -171,11 +181,24 @@ _tx_last = 0
 _tx_pend = bytearray()
 
 
-def send_text(s):
-    """调试用：把一段文本发到已连接的 BLE 中心设备。
+def _flush_tx():
+    """把攒着的输出一次性发出去。"""
+    global _tx_last, _tx_pend
+    if not _tx_pend or _tx_handle is None:
+        return
+    buf = bytes(_tx_pend)
+    _tx_pend = bytearray()
+    _tx_last = time.ticks_ms()
+    _send(buf)
 
-    只连着才发；两次发送至少隔 _TX_GAP_MS 毫秒，攒下的超过 480 字节就丢最老的。
-    目的是让 print 变成“不拖慢主循环的信号灯”，严格日志还是走 USB 串口。
+
+def send_text(s):
+    """把一段文本发到已连接的 BLE 中心设备。
+
+    30ms 内的输出先攒着、由 run() 的循环统一补发。用户程序里
+    "延时5ms + 打印角度"这种，一秒两百次 print，每次都单发一包 notify
+    会直接把协议栈发送缓冲写满（OSError 12），后面的全丢掉。
+    攒成整批发，既省包又不会堵死。
     """
     global _tx_last, _tx_pend
     if _tx_handle is None:
@@ -188,14 +211,11 @@ def send_text(s):
     if not s:
         return
     _tx_pend.extend(s.encode("utf-8", "ignore"))
-    if len(_tx_pend) > 480:
-        _tx_pend = _tx_pend[-480:]
-    # 不再按 30ms 节流：以前窗口内的数据攒着等下一次 print 才发，
-    # 若之后没有 print，最后一截就永远留在 _tx_pend 里 —— 表现就是
-    # “连着蓝牙但一个字都收不到”。这里直接发完，_send 内部按 mtu 分片。
-    buf = bytes(_tx_pend)
-    _tx_pend = bytearray()
-    _send(buf)
+    if len(_tx_pend) > 1500:
+        _tx_pend = _tx_pend[-1500:]
+    if time.ticks_diff(time.ticks_ms(), _tx_last) < _TX_GAP_MS:
+        return
+    _flush_tx()
 
 
 def attach_print_tee(g):
@@ -738,6 +758,12 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
         except Exception:
             pass
         pump()      # 断开后在这里把广播补回来
+        # 把攒着的 print 补发出去：用户程序 5ms 一次的打印全靠这里成批发，
+        # 不然它们会一直躺在 _tx_pend 里，看着就是"连着却没数据"。
+        try:
+            _flush_tx()
+        except Exception:
+            pass
         # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关。
         # 这里不能靠 _conn 判断是否已连接：这块 NimBLE 常漏报 CONNECT(1)，
         # 而对方要先看到 ">>>" 才发命令，互相等就死锁。改成按节奏试发，
