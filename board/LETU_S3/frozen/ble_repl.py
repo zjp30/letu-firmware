@@ -57,6 +57,25 @@ _ever_rx = False       # 本次服务期间是否真收到过电脑写入
 _debug = False         # 关掉逐包日志：每收一包都往 USB 打印会拖慢蓝牙上传
 _VER = "ble_repl v4（v4 = 长按 D46 可退出下载模式）"   # 打印在终端，方便确认板子里跑的是哪一版
 
+_BTLOG = "/btlog.txt"
+
+
+def _btlog(msg):
+    """把蓝牙关键事件记到板子上的 /btlog.txt。
+
+    连着却没数据这类问题只靠猜没用：直接读这个文件就能看到
+    active / 注册服务 / 广播 / MTU / 首次发送 分别成没成。
+    超过 3000 字节就清一次，避免无限增长。
+    """
+    try:
+        import os
+        with open(_BTLOG, "a") as f:
+            f.write(str(msg) + "\n")
+        if os.stat(_BTLOG)[6] > 3000:
+            os.remove(_BTLOG)
+    except Exception:
+        pass
+
 
 def _u(s):
     return bluetooth.UUID(s)
@@ -91,15 +110,18 @@ def _start_adv():
     try:
         _ble.gap_advertise(200000, adv_data=adv, resp_data=_resp_payload(), connectable=True)
         _adv_ok = True
+        _btlog("adv(resp) OK " + _name)
         return True
     except Exception:
         pass
     try:
         _ble.gap_advertise(200000, adv_data=adv, connectable=True)
         _adv_ok = True
+        _btlog("adv(plain) OK " + _name)
         return True
     except Exception as e:
         print("广播失败:", e)
+        _btlog("adv FAIL %r" % (e,))
         _adv_ok = False
         return False
 
@@ -129,7 +151,12 @@ def _send(data):
             sent += len(part)
             if _conn is None:
                 _conn = h
+                _btlog("tx first OK h=%d mtu=%d" % (h, n))
         except Exception as e:
+            # 没连接时按默认句柄试发必然报 -128（ENOTCONN），那是探测的正常结果，
+            # 不要写进日志把真正的故障刷掉。
+            if _conn is not None:
+                _btlog("tx FAIL @%d %r" % (i, e))
             if _debug:
                 print("[tx] 失败 @%d: %r" % (i, e))
             break
@@ -349,6 +376,7 @@ def _irq(event, data):
         try:
             v = data[1] - 3
             _mtu = 20 if v < 20 else (v if v < 509 else 509)
+            _btlog("mtu=%d raw=%d" % (_mtu, data[1]))
         except Exception:
             _mtu = 20
         if _debug:
@@ -387,18 +415,38 @@ def start(name_prefix=None):
     global _ble, _tx_handle, _rx_handle
     if _ble is not None and _adv_ok:
         return True
-    try:
-        _ble = bluetooth.BLE()
-        _ble.active(True)
-        # 主动要一个大 MTU：默认 23 字节，一包只装 20 字节，上传 50KB 脚本要两千多包。
-        # 要到 247 之后每包能装 244 字节，上传快十倍以上。
+    # 上一次 stop() 刚把协议栈关掉时，紧接着 active(True) 经常失败：
+    # 返回不报错但一个广播包都不发 —— 表现就是"点了蓝牙下载，电脑却搜不到设备"。
+    # 这里每次先彻底关一次再开，失败就退避重试。
+    last_err = None
+    for _try in range(3):
         try:
-            _ble.config(mtu=247)
-        except Exception:
-            pass
-    except Exception as e:
-        print("蓝牙初始化失败:", e)
-        _ble = None
+            b = bluetooth.BLE()
+            try:
+                b.active(False)
+            except Exception:
+                pass
+            time.sleep_ms(250)
+            b.active(True)
+            _ble = b
+            last_err = None
+            _btlog("start: active OK try=%d" % _try)
+            # MTU 必须主动往上要：MicroPython 的 ATT 默认上限只有 23，
+            # 电脑那边就算想用 247 也只能协商到 23，一包 20 字节，
+            # 传 50KB 脚本要两千多包 —— 这就是"上传特别慢"的根。
+            try:
+                b.config(mtu=247)
+                _btlog("start: mtu 请求 247")
+            except Exception as e:
+                _btlog("start: mtu 请求失败 %r" % (e,))
+            break
+        except Exception as e:
+            last_err = e
+            _ble = None
+            _btlog("start: active FAIL try=%d %r" % (_try, e))
+            time.sleep_ms(400)
+    if last_err is not None:
+        print("蓝牙初始化失败:", last_err)
         return False
     # 协议栈 active(True) 之后不是立刻就绪：紧接着注册服务有概率“返回句柄但没进表”，
     # 紧接着广播更是会“返回成功但一个包都不发”（扫不到、连不上）。
@@ -574,6 +622,7 @@ def _exec(cmd_bytes):
     g["print"] = _cap_print
     try:
         code = cmd_bytes.decode("utf-8")
+        _btlog("exec %dB %r" % (len(code), code[:36]))
         # 整段用户程序（带死循环/长循环）不能在服务线程里同步跑：
         # 一卡住就再也回不了包，米思齐那边看着"已连接"却永远没数据。
         # 这种丢后台线程，立刻回一个空结果，连接继续保持。
