@@ -313,7 +313,7 @@ def _adv_now(_arg=None):
 
 
 def _irq(event, data):
-    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts
+    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving
     try:
         if len(_evs) < 40:
             _evs.append((event, data[0] if data else -1))
