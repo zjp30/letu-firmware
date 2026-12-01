@@ -567,22 +567,40 @@ def _ble_state():
 
 
 def ble_download():
-    """开启蓝牙下载模式：广播 + 服务。长按 D46 或 20 秒无人连自动退出。"""
+    """蓝牙下载模式：广播 + 服务。
+
+    进页面先显示等待提示，电脑配对上立即改显“蓝牙已配对”；
+    长按 D46 或 20 秒无人连接自动退出。退出后不关广播 ——
+    电脑那条链路还连着的话可以继续收 print，比赛前用「蓝牙调试」关。
+    """
     try:
         import ble_repl
     except Exception as e:
         return MsgPage(["没找到 ble_repl.py", "把脚本放进板子根目录", str(e)[:20]])
-    p = MsgPage(["蓝牙下载模式", "等电脑连接 LETU-xxxx", "长按D46/20秒无连退出"])
-    p.draw(oled)
-    ok_pin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-    try:
-        ble_repl.run(idle_limit_ms=20000, key_pin=ok_pin)
-    finally:
+
+    def _show(linked):
         try:
-            ble_repl.stop()
+            if linked:
+                MsgPage(["蓝牙已配对", ble_repl._name or "LETU-xxxx", "下载完自动返回"]).draw(oled)
+            else:
+                MsgPage(["蓝牙下载模式", "等电脑连接", ble_repl._name or "LETU-xxxx", "长按D46退出"]).draw(oled)
         except Exception:
             pass
-    return MsgPage(["蓝牙下载已关闭"])
+
+    try:
+        ble_repl.start()
+    except Exception:
+        pass
+    _show(False)
+    ok_pin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
+    try:
+        ble_repl.run(idle_limit_ms=20000, key_pin=ok_pin, on_link=_show)
+    except Exception:
+        pass
+    # 注意：这里故意不调 ble_repl.stop()。
+    # 1) 传完程序米思齐会发 Ctrl-D 触发 machine.reset()，广播由 /ble_next.txt 在下次开机重开；
+    # 2) 超时/长按退出时保持广播，电脑还能连着看 print。
+    return None
 
 
 def sys_info():

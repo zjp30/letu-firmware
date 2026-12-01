@@ -310,11 +310,12 @@ def _exec(cmd_bytes):
     return out.getvalue().encode("utf-8", "ignore"), err.getvalue().encode("utf-8", "ignore")
 
 
-def run(idle_limit_ms=0, key_pin=None, key_long_ms=800):
+def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
     """阻塞服务：把 BLE 当串口 REPL。
 
     idle_limit_ms : 超过这么久没有连接/收发就自动退出（0 = 不退出）
     key_pin       : 给一个 Pin，长按 key_long_ms 也能退出（菜单里当“关闭”键用）
+    on_link       : 回调 on_link(True/False)，连接建立或断开时各调一次，用来刷屏
     """
     global _serving, _rxbuf
     if not start():
@@ -338,10 +339,20 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800):
             pending = bytearray()
             time.sleep_ms(120)
             _send(_BANNER + b">>> ")
+            if on_link is not None:
+                try:
+                    on_link(True)
+                except Exception:
+                    pass
         elif _conn is None and connected_prev:
             connected_prev = False
             mode_raw = False
             pending = bytearray()
+            if on_link is not None:
+                try:
+                    on_link(False)
+                except Exception:
+                    pass
 
         # 长按退出键 → 关掉下载模式，回到菜单（必须放在 continue 之前）
         if key_pin is not None:
