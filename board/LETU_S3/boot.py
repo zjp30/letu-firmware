@@ -95,41 +95,8 @@ try:
     if installed:
         menu.BOOT_PAGE = "prog"        # 上传完程序直接停到“程序应用”二级页
         _log("open prog page")
-    # 要不要开蓝牙广播：/ble_next.txt（下载完的一次性标记，用完即删）
-    # 或「系统设置 → 蓝牙调试」的常开开关。两者都没有就完全不碰蓝牙，
-    # 比赛就是这么跑的。
-    _want_ble = False
-    try:
-        os.stat("/ble_next.txt")
-        _want_ble = True
-        try:
-            os.remove("/ble_next.txt")
-        except Exception:
-            pass
-        _log("ble_next once")
-    except Exception:
-        pass
-    if not _want_ble:
-        _dbg_fn = getattr(menu, "ble_dbg_on", None)
-        if _dbg_fn is not None:
-            try:
-                _want_ble = _dbg_fn()
-            except Exception:
-                _want_ble = False
-    if _want_ble:
-        try:
-            import ble_repl
-            ble_repl._debug = False
-            # 起后台 REPL 服务线程：只 start() 的话板子只广播+镜像 print，
-            # 米思齐发进来的命令没人读、没人应答，表现就是“连上但收不到数据”。
-            ble_repl.start_service()
-            try:
-                ble_repl.install_print_tee()   # print 同时进蓝牙串口 serial_BT
-            except Exception:
-                pass
-            _log("ble dbg on")
-        except Exception as e:
-            _log("ble dbg fail %r" % (e,))
+    # 蓝牙一律不在开机时启动：只有菜单「系统设置 → 蓝牙调试 → 打开」才广播。
+    # 以前这里会按 /ble_next.txt 或上次的开关自动恢复，导致没点也能被电脑搜到。
     menu.run()
 except Exception as e:
     _log("menu crash %r" % (e,))

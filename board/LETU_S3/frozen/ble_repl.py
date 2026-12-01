@@ -326,16 +326,11 @@ def _irq(event, data):
         print("BLE 已连接 conn=%s" % (data[0],))
     elif event == _IRQ_CENTRAL_DISCONNECT:
         _conn = None
-        # 中断里既不能睡也不能调 gap_advertise：睡 200ms 会让链路监督把刚连上的
-        # 链路判死（“一订阅就断”），直接重广播又会被 NimBLE 拒绝。只置标志，
-        # 交给主循环 / 状态查询延后补。
-        _need_adv = True
-        _adv_ts = time.ticks_ms()
-        # IRQ 里不能碰 gap_advertise，用 schedule 丢回主上下文
-        try:
-            micropython.schedule(_adv_now, 0)
-        except Exception:
-            pass
+        # 电脑那边一断开就彻底收摊：广播不再补、REPL 服务跟着退出。
+        # 想再用就在菜单里重新点开「蓝牙调试」。以前这里会延时重开广播，
+        # 导致米思齐断开后板子还在广播、屏幕标题栏也一直挂着状态。
+        _serving = False
+        _need_adv = False
         print("BLE 已断开")
     elif event == _IRQ_MTU_EXCHANGED:
         # 这块固件在 peripheral 角色下不上报 _IRQ_CENTRAL_CONNECT(1)，
@@ -442,6 +437,12 @@ def start_service(idle_limit_ms=0):
                 pass
         finally:
             _svc_on = False
+            # 服务线程结束（电脑断开 / 长按退出）就顺手关干净，
+            # 不留广播、不留 BLE 会话 —— 下次要用得回菜单重新打开。
+            try:
+                stop()
+            except Exception:
+                pass
 
     try:
         import _thread

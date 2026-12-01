@@ -644,9 +644,12 @@ def ble_download():
         ble_repl.run(idle_limit_ms=0, key_pin=ok_pin, on_link=_show)
     except Exception:
         pass
-    # 注意：这里故意不调 ble_repl.stop()。
-    # 1) 传完程序米思齐会发 Ctrl-D 触发 machine.reset()，广播由 /ble_next.txt 在下次开机重开；
-    # 2) 超时/长按退出时保持广播，电脑还能连着看 print。
+    # 退出就把蓝牙彻底关掉（广播 + REPL 一起），回到菜单标题栏显示 OFF。
+    # 想再用重新进这个页面。
+    try:
+        ble_repl.stop()
+    except Exception:
+        pass
     return None
 
 
