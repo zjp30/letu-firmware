@@ -106,17 +106,30 @@ def _start_adv():
 
 
 def _send(data):
-    if _conn is None or _tx_handle is None:
+    """发到中心设备。
+
+    关键：这块 NimBLE 固件在 peripheral 角色下经常不上报 CONNECT(1)，
+    而米思齐/网页连上后是**先等 ">>>" 再发东西**，在它发第一包之前
+    没有任何 write 事件，_conn 一直是 None —— 于是欢迎语发不出去，
+    对方等不到 ">>>" 又不发命令，双方互等到超时，表现就是
+    “连着但一个字都收不到”。这里在 _conn 为空时按单连接默认句柄 1
+    试发一次，发成功就说明链路真的在，立刻把 _conn 记住。
+    """
+    global _conn
+    if _tx_handle is None or _ble is None:
         if _debug:
-            print("[tx] 跳过：conn=%s tx=%s" % (_conn, _tx_handle))
+            print("[tx] 跳过：tx=%s" % (_tx_handle,))
         return
+    h = _conn if _conn is not None else 1
     n = _mtu
     sent = 0
     for i in range(0, len(data), n):
         part = data[i:i + n]
         try:
-            _ble.gatts_notify(_conn, _tx_handle, part)
+            _ble.gatts_notify(h, _tx_handle, part)
             sent += len(part)
+            if _conn is None:
+                _conn = h
         except Exception as e:
             if _debug:
                 print("[tx] 失败 @%d: %r" % (i, e))
@@ -139,7 +152,7 @@ def send_text(s):
     目的是让 print 变成“不拖慢主循环的信号灯”，严格日志还是走 USB 串口。
     """
     global _tx_last, _tx_pend
-    if _conn is None or _tx_handle is None:
+    if _tx_handle is None:
         return
     try:
         if not isinstance(s, str):
@@ -211,8 +224,6 @@ def install_print_tee():
             orig(*args, **kwargs)
         except Exception:
             pass
-        if _conn is None:
-            return
         # 关掉本模块的调试打印，避免 _send 里再 print 造成递归
         keep = _debug
         _debug = False
@@ -377,8 +388,17 @@ def start(name_prefix=None):
         print("蓝牙初始化失败:", e)
         _ble = None
         return False
+    # 协议栈 active(True) 之后不是立刻就绪，紧接着注册服务有概率“返回句柄但没进表”，
+    # 中心设备于是只看到 GAP/GATT 两个标准服务、查不到 NUS，表现就是连上收不到数据。
+    time.sleep_ms(300)
     try:
         _ble.irq(_irq)
+        # MicroPython 文档明确要求：注册服务前必须先停掉广播
+        try:
+            _ble.gap_advertise(None)
+        except Exception:
+            pass
+        time.sleep_ms(150)
         svc = (_u(_NUS_SVC), (
             (_u(_NUS_TX), _FLAG_NOTIFY,),
             (_u(_NUS_RX), _FLAG_WRITE | _FLAG_WRITE_NO_RESPONSE,),
@@ -514,21 +534,28 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
     pending = bytearray()
     last_rx = time.ticks_ms()
     connected_prev = False
+    last_boot_try = 0
 
     while _serving:
         pump()      # 断开后在这里把广播补回来
-        # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关
-        if _conn is not None and not connected_prev:
-            connected_prev = True
-            mode_raw = False
-            pending = bytearray()
-            time.sleep_ms(120)
-            _send(_BANNER + b">>> ")
-            if on_link is not None:
-                try:
-                    on_link(True)
-                except Exception:
-                    pass
+        # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关。
+        # 这里不能靠 _conn 判断是否已连接：这块 NimBLE 常漏报 CONNECT(1)，
+        # 而对方要先看到 ">>>" 才发命令，互相等就死锁。改成按节奏试发，
+        # 发成功（_send 会把 _conn 补上）才算连上。
+        if not connected_prev:
+            now_ms = time.ticks_ms()
+            if time.ticks_diff(now_ms, last_boot_try) > 400:
+                last_boot_try = now_ms
+                _send(_BANNER + b">>> ")
+                if _conn is not None:
+                    connected_prev = True
+                    mode_raw = False
+                    pending = bytearray()
+                    if on_link is not None:
+                        try:
+                            on_link(True)
+                        except Exception:
+                            pass
         elif _conn is None and connected_prev:
             connected_prev = False
             mode_raw = False
