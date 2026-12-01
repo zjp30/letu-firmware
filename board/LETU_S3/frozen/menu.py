@@ -661,6 +661,11 @@ def ble_download():
                 ble_repl._upload_done = False
                 _show_done()
                 time.sleep_ms(700)
+                # 退回四宫格，光标落在左上角第一个「运行任务」上
+                try:
+                    pages["prog"].sel = 0
+                except Exception:
+                    pass
                 break
             # 电脑点了「断开」：板子那边已经收掉广播和连接，这页也别再挂着
             _on = bool(getattr(ble_repl, "_svc_on", False))

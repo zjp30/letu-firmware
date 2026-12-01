@@ -61,12 +61,9 @@ _BTLOG = "/btlog.txt"
 
 
 def _btlog(msg):
-    """把蓝牙关键事件记到板子上的 /btlog.txt。
-
-    连着却没数据这类问题只靠猜没用：直接读这个文件就能看到
-    active / 注册服务 / 广播 / MTU / 首次发送 分别成没成。
-    超过 3000 字节就清一次，避免无限增长。
-    """
+    """诊断日志开关。默认关掉：每写一条都要动 flash，上传时来回写会明显拖慢。
+    要排故障时把下面 return 那行注释掉，就会记到 /btlog.txt。"""
+    return
     try:
         import os
         with open(_BTLOG, "a") as f:
