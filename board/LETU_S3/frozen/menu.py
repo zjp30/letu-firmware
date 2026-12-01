@@ -629,6 +629,12 @@ def ble_download():
         except Exception:
             pass
 
+    def _show_done():
+        try:
+            MsgPage(["上传完成", "程序已在运行", "蓝牙保持连接"]).draw(oled)
+        except Exception:
+            pass
+
     try:
         # 这里不能再单独 start()：run() 内部第一件事就是 start()，
         # 前面先开过一次会让 run 拿 False 直接打印"启动失败"退出 ——
@@ -639,18 +645,29 @@ def ble_download():
         pass
     _show(False)
     ok_pin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-    # 这个页面只是"蓝牙已开启"的提示：长按 D46 只退出这一页，
-    # 广播和 REPL 继续在后台活着。关蓝牙只有两条路 ——
+    # 页面状态跟着连动：电脑连上就显示"蓝牙已配对"，断开回"等电脑连接"；
+    # 程序传完（Ctrl-D 收到、main.py 跑起来）自动退回菜单，蓝牙不停。
+    # 长按 D46 只是手动退出这一页，同样不关蓝牙 —— 关蓝牙只有两条路：
     # 米思齐页面点「断开」，或菜单「系统设置 → 蓝牙调试 → 关闭」。
+    shown = False
     while True:
         try:
+            if getattr(ble_repl, "_upload_done", False):
+                ble_repl._upload_done = False
+                _show_done()
+                time.sleep_ms(700)
+                break
+            conn = ble_repl.is_connected()
+            if conn != shown:
+                shown = conn
+                _show(conn)
             if ok_pin.value() == 0:
                 time.sleep_ms(600)
                 if ok_pin.value() == 0:
                     break
         except Exception:
             break
-        time.sleep_ms(50)
+        time.sleep_ms(60)
     return None
 
 

@@ -54,7 +54,7 @@ _adv_ok = False
 _serving = False
 _disc_ms = 0           # 收到 DISCONNECT 的时刻；宽限期内重连就当没断
 _ever_rx = False       # 本次服务期间是否真收到过电脑写入
-_debug = True          # True 时在 USB 终端打印收发字节，排完故障可设 False
+_debug = False         # 关掉逐包日志：每收一包都往 USB 打印会拖慢蓝牙上传
 _VER = "ble_repl v4（v4 = 长按 D46 可退出下载模式）"   # 打印在终端，方便确认板子里跑的是哪一版
 
 
@@ -565,6 +565,7 @@ def _exec(cmd_bytes):
 
 
 _main_bg_on = False
+_upload_done = False   # 上传完（Ctrl-D 收到且 main.py 跑起来）给下载页一个"可以退了"的信号
 
 
 def _start_main_bg():
@@ -573,7 +574,7 @@ def _start_main_bg():
     程序里的 print 走全局 _tee（蓝牙下载/蓝牙调试打开时装的），
     所以后台跑起来之后串口监视器能一直看到输出。
     """
-    global _main_bg_on
+    global _main_bg_on, _upload_done
     if _main_bg_on:
         return True
     try:
@@ -599,6 +600,7 @@ def _start_main_bg():
             pass
         _thread.start_new_thread(_w, ())
         _main_bg_on = True
+        _upload_done = True
         return True
     except Exception as e:
         if _debug:
