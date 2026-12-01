@@ -608,10 +608,14 @@ def stop():
             # 不再 active(False)：关栈之后重新开，在这块固件上第二次经常
             # 起不来（搜不到设备 / 连上没服务）。停广播 + 踢掉连接已经
             # 满足"关闭"语义——扫不到、也连不上，但栈还在，下次秒开。
-            try:
-                b.gap_advertise(None)
-            except Exception:
-                pass
+            # 连停三次再确认：NimBLE 有时候第一次 gap_advertise(None)
+            # 返回成功但实际还在发包，隔一会儿补一刀才真停。
+            for _i in range(3):
+                try:
+                    b.gap_advertise(None)
+                except Exception:
+                    pass
+                time.sleep_ms(80)
     finally:
         # 不清 _ble：协议栈留着待命，下次 start() 只需重新注册服务 + 广播，
         # 几十毫秒就绪。关掉再建一次的话，第二次经常起不来看起来就是"连不上"。
@@ -826,14 +830,8 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
             _ever_rx = False
             _need_adv = True
         # 米思齐点「断开」时先发这条暗号再关连接，这样"用户要关"和
-        # "网页自己重连"能分得清，不会互相误杀。
-        try:
-            if b"#LETU-BYEBYE" in _rxbuf:
-                print("电脑点了断开，关闭蓝牙服务")
-                _serving = False
-                break
-        except Exception:
-            pass
+        # "网页自己重连"能分得清，不会互相误杀。（真正的判断在下面 data 处）
+        pass
         pump()      # 断开后在这里把广播补回来
         # 把攒着的 print 补发出去：用户程序 5ms 一次的打印全靠这里成批发，
         # 不然它们会一直躺在 _tx_pend 里，看着就是"连着却没数据"。
@@ -891,6 +889,13 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
         data = bytes(_rxbuf[:n])
         _rxbuf = _rxbuf[n:]          # bytearray 不支持 del 切片，用重新绑定
         last_rx = time.ticks_ms()
+        # 用户点「断开」时前端先发这条暗号。必须在这一批 data 里查：
+        # 之前是在循环开头查 _rxbuf，可数据已经被搬到这里并清空了，
+        # 永远查不到 —— 所以点了断开、广播还一直在发。
+        if b"#LETU-BYEBYE" in data:
+            print("电脑点了断开，关闭蓝牙服务")
+            _serving = False
+            break
         if _debug:
             print("[rx] 收到 %dB: %s" % (len(data), data.hex()))
 
