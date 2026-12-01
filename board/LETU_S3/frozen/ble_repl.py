@@ -76,11 +76,8 @@ def _resp_payload():
 
 
 def _adv_name():
-    try:
-        raw = _ble.config("mac")[1]
-        return "LETU-%02X%02X" % (raw[4], raw[5])
-    except Exception:
-        return "LETU-ESP"
+    # 统一广播名：米思齐里看到的就是 LetuRobot_BLE
+    return "LetuRobot_BLE"
 
 
 def _start_adv():
