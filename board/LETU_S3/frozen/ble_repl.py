@@ -642,7 +642,6 @@ def _exec(cmd_bytes):
     g["print"] = _cap_print
     try:
         code = cmd_bytes.decode("utf-8")
-        _btlog("exec %dB %r" % (len(code), code[:36]))
         # 整段用户程序（带死循环/长循环）不能在服务线程里同步跑：
         # 一卡住就再也回不了包，米思齐那边看着"已连接"却永远没数据。
         # 这种丢后台线程，立刻回一个空结果，连接继续保持。
@@ -667,6 +666,42 @@ _main_bg_on = False
 _upload_done = False   # 上传完（Ctrl-D 收到且 main.py 跑起来）给下载页一个"可以退了"的信号
 
 
+def _pick_program():
+    """找出刚上传进来的用户程序。
+
+    米思齐（Mixly 4.0）上传时写的是 /task/tN.py，不是 /main.py —— 只认
+    /main.py 的话，上传明明成功了，程序却根本没跑，串口自然一个字都没有。
+    所以先看 /main.py，没有再取 /task 里修改时间最新的 .py。
+    """
+    try:
+        return open("/main.py").read(), "/main.py"
+    except Exception:
+        pass
+    best = None
+    best_t = -1
+    try:
+        import os
+        for n in os.listdir("/task"):
+            if not n.endswith(".py"):
+                continue
+            p = "/task/" + n
+            try:
+                t = os.stat(p)[8]
+            except Exception:
+                t = 0
+            if t >= best_t:
+                best_t = t
+                best = p
+    except Exception:
+        return None, None
+    if best is None:
+        return None, None
+    try:
+        return open(best).read(), best
+    except Exception:
+        return None, None
+
+
 def _start_main_bg():
     """/main.py 丢后台线程跑，绝不重启 —— 一重启蓝牙就断，米思齐立刻没数据。
 
@@ -676,10 +711,11 @@ def _start_main_bg():
     global _main_bg_on, _upload_done
     if _main_bg_on:
         return True
-    try:
-        src = open("/main.py").read()
-    except Exception:
+    src, path = _pick_program()
+    if src is None:
+        _btlog("main: 没找到程序")
         return False
+    _btlog("main: 运行 " + str(path) + " %dB" % len(src))
     g = {"__name__": "__main__"}
 
     def _w():
@@ -837,8 +873,16 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
                 if mode_raw:
                     cmd = bytes(pending)
                     pending = bytearray()
-                    o, e = _exec(cmd)
-                    _send(o + b"\x04" + e + b"\x04" + b">")
+                    if not cmd.strip():
+                        # raw 模式下空 Ctrl-D：上传收尾。米思齐传完 /task/tN.py
+                        # 就走这一步，这里必须把程序跑起来，否则"上传成功但
+                        # 串口一个字都没有"。
+                        started = _start_main_bg()
+                        _btlog("ctrl-d(raw) start=%s" % started)
+                        _send(b"\x04\x04>")
+                    else:
+                        o, e = _exec(cmd)
+                        _send(o + b"\x04" + e + b"\x04" + b">")
                 else:
                     # 普通模式 Ctrl-D：米思齐上传完就发这一个字节。
                     # 以前这里 machine.reset()，一重启蓝牙链路就断，米思齐
