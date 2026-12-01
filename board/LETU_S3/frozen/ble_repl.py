@@ -479,15 +479,35 @@ def stop():
     _serving = False
     _disc_ms = 0
     _ever_rx = False
+    b = _ble
     try:
-        if _ble:
-            _ble.gap_advertise(None)
-            _ble.active(False)
-    except Exception:
-        pass
-    _ble = None
-    _conn = None
-    _adv_ok = False
+        if b:
+            try:
+                b.gap_advertise(None)
+            except Exception:
+                pass
+            # 电脑侧点了「断开」，但 NimBLE 有时还认为连着。这时 active(False)
+            # 会报 "connection(s) still up" 直接失败，广播就停不下来。
+            # 先主动把这条连接踢掉，再关协议栈。
+            try:
+                c = _conn
+                if c is not None:
+                    b.gap_disconnect(c)
+                    time.sleep_ms(120)
+            except Exception:
+                pass
+            try:
+                b.gap_advertise(None)
+            except Exception:
+                pass
+            try:
+                b.active(False)
+            except Exception:
+                pass
+    finally:
+        _ble = None
+        _conn = None
+        _adv_ok = False
 
 
 def is_connected():
