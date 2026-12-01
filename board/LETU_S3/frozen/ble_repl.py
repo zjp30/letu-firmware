@@ -321,7 +321,6 @@ def _irq(event, data):
     if event == _IRQ_CENTRAL_CONNECT:
         _conn = data[0]
         _disc_ms = 0
-        _mtu = 20
         _rxbuf = bytearray()
         print("BLE 已连接 conn=%s" % (data[0],))
     elif event == _IRQ_CENTRAL_DISCONNECT:
@@ -349,7 +348,7 @@ def _irq(event, data):
         _disc_ms = 0
         try:
             v = data[1] - 3
-            _mtu = 20 if v < 20 else (100 if v > 100 else v)
+            _mtu = 20 if v < 20 else (v if v < 509 else 509)
         except Exception:
             _mtu = 20
         if _debug:
@@ -391,6 +390,12 @@ def start(name_prefix=None):
     try:
         _ble = bluetooth.BLE()
         _ble.active(True)
+        # 主动要一个大 MTU：默认 23 字节，一包只装 20 字节，上传 50KB 脚本要两千多包。
+        # 要到 247 之后每包能装 244 字节，上传快十倍以上。
+        try:
+            _ble.config(mtu=247)
+        except Exception:
+            pass
     except Exception as e:
         print("蓝牙初始化失败:", e)
         _ble = None
@@ -653,8 +658,13 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
         # 电脑断开后不立刻收摊：宽限 1.5 秒，期间重连就当没断过。
         # 米思齐常"连上→发现没服务→马上断开重连"，一刀切会把刚开的页面打死。
         if _disc_ms and time.ticks_diff(time.ticks_ms(), _disc_ms) > 1500:
-            print("电脑已断开，关闭蓝牙服务")
-            break
+            # 不断线程：重连后还能继续收发（以前这里 break，重连就彻底没数据）
+            print("电脑已断开，等重连")
+            _conn = None
+            connected_prev = False
+            _disc_ms = 0
+            _ever_rx = False
+            _need_adv = True
         pump()      # 断开后在这里把广播补回来
         # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关。
         # 这里不能靠 _conn 判断是否已连接：这块 NimBLE 常漏报 CONNECT(1)，
