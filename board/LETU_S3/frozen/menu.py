@@ -629,11 +629,10 @@ def ble_download():
             pass
 
     try:
-        ble_repl.start()
-        try:
-            ble_repl.install_print_tee()
-        except Exception:
-            pass
+        # 这里不能再单独 start()：run() 内部第一件事就是 start()，
+        # 前面先开过一次会让 run 拿 False 直接打印"启动失败"退出 ——
+        # 表现就是点进蓝牙下载一到两秒就弹回菜单，根本来不及配对。
+        ble_repl.install_print_tee()
     except Exception:
         pass
     _show(False)

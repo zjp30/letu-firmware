@@ -52,6 +52,8 @@ _rxbuf = bytearray()
 _name = ""
 _adv_ok = False
 _serving = False
+_disc_ms = 0           # 收到 DISCONNECT 的时刻；宽限期内重连就当没断
+_ever_rx = False       # 本次服务期间是否真收到过电脑写入
 _debug = True          # True 时在 USB 终端打印收发字节，排完故障可设 False
 _VER = "ble_repl v4（v4 = 长按 D46 可退出下载模式）"   # 打印在终端，方便确认板子里跑的是哪一版
 
@@ -313,7 +315,7 @@ def _adv_now(_arg=None):
 
 
 def _irq(event, data):
-    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving
+    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving, _disc_ms, _ever_rx
     try:
         if len(_evs) < 40:
             _evs.append((event, data[0] if data else -1))
@@ -321,15 +323,24 @@ def _irq(event, data):
         pass
     if event == _IRQ_CENTRAL_CONNECT:
         _conn = data[0]
+        _disc_ms = 0
         _mtu = 20
         _rxbuf = bytearray()
         print("BLE 已连接 conn=%s" % (data[0],))
     elif event == _IRQ_CENTRAL_DISCONNECT:
+        # 协议栈刚 active(True) 时会抛一次杂散的断开事件，那时本来就没连过；
+        # 把它当成"电脑断开"就会刚点开一秒就退出、根本来不及配对。
+        if _conn is None:
+            return
         _conn = None
-        # 电脑那边一断开就彻底收摊：广播不再补、REPL 服务跟着退出。
-        # 想再用就在菜单里重新点开「蓝牙调试」。以前这里会延时重开广播，
-        # 导致米思齐断开后板子还在广播、屏幕标题栏也一直挂着状态。
-        _serving = False
+        # 电脑那边一断开就收摊，但只认"真的用过"的连接：
+        # Windows 蓝牙后台会不停把已配对的 LETU 连上又放掉（没发过一个字节），
+        # 那属于探测，不能算用户断开 —— 否则刚点开下载页一秒就弹回菜单。
+        if not _ever_rx:
+            _need_adv = True
+            print("BLE 探测连接断开，继续等待")
+            return
+        _disc_ms = time.ticks_ms()
         _need_adv = False
         print("BLE 已断开")
     elif event == _IRQ_MTU_EXCHANGED:
@@ -338,6 +349,7 @@ def _irq(event, data):
         # 于是永远是 None，send_text 第一句就 return —— 电脑端一个字都收不到。
         # 这三个事件都带 conn_handle，就地补上。
         _conn = data[0]
+        _disc_ms = 0
         try:
             v = data[1] - 3
             _mtu = 20 if v < 20 else (100 if v > 100 else v)
@@ -348,11 +360,14 @@ def _irq(event, data):
     elif event == _IRQ_CONN_UPDATE:
         try:
             _conn = data[0]
+            _disc_ms = 0
         except Exception:
             pass
     elif event == _IRQ_GATTS_WRITE:
         # 能收到写入就说明这条连接是活的，顺便把 conn 记住（有时 CONNECT 事件会错过）
         _conn = data[0]
+        _disc_ms = 0
+        _ever_rx = True
         chunk = None
         try:
             chunk = _ble.gatts_read(data[1])
@@ -460,8 +475,10 @@ def start_service(idle_limit_ms=0):
 
 
 def stop():
-    global _ble, _conn, _adv_ok, _serving
+    global _ble, _conn, _adv_ok, _serving, _disc_ms, _ever_rx
     _serving = False
+    _disc_ms = 0
+    _ever_rx = False
     try:
         if _ble:
             _ble.gap_advertise(None)
@@ -523,11 +540,13 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
     key_pin       : 给一个 Pin，长按 key_long_ms 也能退出（菜单里当“关闭”键用）
     on_link       : 回调 on_link(True/False)，连接建立或断开时各调一次，用来刷屏
     """
-    global _serving, _rxbuf
+    global _serving, _rxbuf, _disc_ms, _ever_rx
     if not start():
         print("启动失败，无法进入 BLE 下载模式")
         return False
     _serving = True
+    _disc_ms = 0
+    _ever_rx = False
     print("BLE 下载模式已开：%s，等待网页连接…" % _name)
     print("脚本版本:", _VER)
 
@@ -539,6 +558,11 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
     last_boot_try = 0
 
     while _serving:
+        # 电脑断开后不立刻收摊：宽限 1.5 秒，期间重连就当没断过。
+        # 米思齐常"连上→发现没服务→马上断开重连"，一刀切会把刚开的页面打死。
+        if _disc_ms and time.ticks_diff(time.ticks_ms(), _disc_ms) > 1500:
+            print("电脑已断开，关闭蓝牙服务")
+            break
         pump()      # 断开后在这里把广播补回来
         # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关。
         # 这里不能靠 _conn 判断是否已连接：这块 NimBLE 常漏报 CONNECT(1)，
