@@ -449,8 +449,12 @@ class GridView:
             if self.title:
                 oled.ctext(self.title, 2, 0, 1, 12)
             if self.right:
-                rw = oled.cwidth(self.right, 12)
-                oled.ctext(self.right, 121 - rw, 0, 1, 12)
+                # right 可以是字符串，也可以是函数：函数每次绘制都重新求值，
+                # 主菜单右上角的 "BT ON/OFF" 才能跟着蓝牙开关实时变，不必重启。
+                _r = self.right() if callable(self.right) else self.right
+                if _r:
+                    rw = oled.cwidth(_r, 12)
+                    oled.ctext(_r, 121 - rw, 0, 1, 12)
             pgs = (n + self.PER - 1) // self.PER
             if pgs > 1:
                 s = "%d/%d" % (page + 1, pgs)
@@ -935,7 +939,7 @@ def task_exists(n):
 
 def choose_task(n):
     set_cur_task(n)
-    return "PARENT:1"        # 跳回上一页，并把光标停在“运行任务”(第2项)上，方便直接按确定
+    return "PARENT:0"        # 跳回上一页，并把光标停在“运行任务”(第1项)上，方便直接按确定
 
 
 def clear_tasks():
@@ -1213,7 +1217,7 @@ def make_home():
         ("内置测试", icon_test, None),
         ("修改数据", icon_data, None),
         ("系统设置", icon_sys, None),
-    ], "LetuRobot", "BT " + _ble_state())
+    ], "LetuRobot", lambda: "BT " + _ble_state())
 
 
 def run():
@@ -1273,10 +1277,10 @@ def run():
 
     pages = {
         "prog": GridView([
-            ("选择任务", icon_list, _task_choose_page),
             ("运行任务", icon_play, run_task),
+            ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
-            ("任务信息", icon_info, task_info),
+            ("蓝牙调试", icon_ble, ble_page),
         ], "程序应用"),
         "test": GridView([
             ("编码器", icon_data, None),
@@ -1292,7 +1296,7 @@ def run():
         ], "修改数据"),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
-            ("蓝牙调试", icon_ble, ble_page),
+            ("语言", icon_list, None),
             ("重置磁盘", icon_data, reset_page),
             ("声音", icon_test, vol_page),
         ], "系统设置"),
@@ -1362,10 +1366,11 @@ def run():
                 interact(pages[("prog", "test", "data", "sys")[pg.sel]])
                 pg.draw(oled)
 
-    # 刚上传完程序：直接进“程序应用”的二级页（选择任务/运行任务/蓝牙下载/任务信息），
-    # 按一下确定就能进“选择任务”，不用再在一级菜单里找。
+    # 刚上传完程序：直接进“程序应用”的二级页（运行任务/选择任务/蓝牙下载/蓝牙调试）。
+    # 光标停在“选择任务”(第2项)，按一下确定就进去，不会误触“运行任务”。
     if BOOT_PAGE == "prog":
         try:
+            pages["prog"].sel = 1
             interact(pages["prog"])
         except Exception:
             pass
