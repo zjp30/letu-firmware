@@ -22,13 +22,17 @@ def _log(m):
 
 
 def _install():
-    """把 /main.py（Mixly 上传的程序）装进 /task/tN.py。返回一句给 bootlog 的说明。"""
+    """把 /main.py（Mixly 上传的程序）装进 /task/tN.py。
+
+    返回 (是否装成功, 任务号, 说明)。用元组而不是中文串判断，
+    免得 startswith("装成") 这种比较在编码/截断时莫名失败。
+    """
     try:
         f = open("/main.py")
         src = f.read()
         f.close()
     except Exception:
-        return "no main.py"
+        return (False, 0, "no main.py")
 
     n = 0
     for line in src.split("\n"):
@@ -39,7 +43,7 @@ def _install():
                 n = 0
             break
     if n < 1 or n > TASK_MAX:
-        return "main.py 不是任务程序"
+        return (False, 0, "main.py 不是任务程序")
 
     p = "/task/t%d.py" % n
     try:
@@ -54,18 +58,27 @@ def _install():
         back = f.read()
         f.close()
         if back != src:                # 按内容回读比对（按字符数比会因中文多字节误判）
-            return "写 %s 校验失败" % p
+            return (False, 0, "校验失败")
         os.remove("/main.py")
-        return "装成 %s" % p
+        return (True, n, "ok")
     except Exception as e:
-        return "安装失败 %r" % (e,)
+        return (False, 0, "安装失败 %r" % (e,))
 
 
 installed = False
+_task_n = 0
 try:
-    msg = _install()
-    installed = msg.startswith("装成")
-    _log(msg)
+    installed, _task_n, _msg = _install()
+    _log(_msg if installed else ("no task: " + _msg))
+    if installed:
+        _log("AUTO-RUN-ENTER")
+        try:
+            import menu
+            menu.BOOT_PAGE = "run"
+            menu.BOOT_TASK = _task_n
+            _log("AUTO-RUN-SET")
+        except Exception as e:
+            _log("AUTO-RUN-FAIL %r" % (e,))
 except Exception as e:
     _log("install crash %r" % (e,))
 
@@ -92,9 +105,7 @@ try:
             except Exception:
                 pass
             _log("fw_new beep done")
-    if installed:
-        menu.BOOT_PAGE = "prog"        # 上传完程序直接停到“程序应用”二级页
-        _log("open prog page")
+    # 上传完直接跑的标记已经在上面 _install 之后设好（BOOT_PAGE/BOOT_TASK）。
     # 蓝牙一律不在开机时启动：只有菜单「系统设置 → 蓝牙调试 → 打开」才广播。
     # 以前这里会按 /ble_next.txt 或上次的开关自动恢复，导致没点也能被电脑搜到。
     #

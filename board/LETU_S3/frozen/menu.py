@@ -43,6 +43,7 @@ ABORT_OK = (letu is not None) and hasattr(letu, "abort")
 VER = "v2.2"          # 菜单版本（刷固件后可用串口日志确认跑的是哪一版）
 # boot.py 在“刚上传完程序”时会把它设成 "prog"，run() 就直接打开“程序应用”页
 BOOT_PAGE = None
+BOOT_TASK = None       # boot.py 上传完程序时填任务号，run 分支直接跑它
 
 # ---------------- 蜂鸣器（GPIO45 无源蜂鸣器，软件方波驱动） ----------------
 # 为什么不用 machine.PWM：本固件 C 侧 letu 驱动用 LEDC 定时器0/通道0-7 做电机 PWM，
@@ -632,23 +633,24 @@ def ble_download():
         # 这里不能再单独 start()：run() 内部第一件事就是 start()，
         # 前面先开过一次会让 run 拿 False 直接打印"启动失败"退出 ——
         # 表现就是点进蓝牙下载一到两秒就弹回菜单，根本来不及配对。
+        ble_repl.start_service()
         ble_repl.install_print_tee()
     except Exception:
         pass
     _show(False)
     ok_pin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-    # 不设空闲超时：米思齐从握手到编译上传经常超过 20 秒，超时退出会让它
-    # 卡在“已连接但无响应”。退出只有长按 D46 一条路。
-    try:
-        ble_repl.run(idle_limit_ms=0, key_pin=ok_pin, on_link=_show)
-    except Exception:
-        pass
-    # 退出就把蓝牙彻底关掉（广播 + REPL 一起），回到菜单标题栏显示 OFF。
-    # 想再用重新进这个页面。
-    try:
-        ble_repl.stop()
-    except Exception:
-        pass
+    # 这个页面只是"蓝牙已开启"的提示：长按 D46 只退出这一页，
+    # 广播和 REPL 继续在后台活着。关蓝牙只有两条路 ——
+    # 米思齐页面点「断开」，或菜单「系统设置 → 蓝牙调试 → 关闭」。
+    while True:
+        try:
+            if ok_pin.value() == 0:
+                time.sleep_ms(600)
+                if ok_pin.value() == 0:
+                    break
+        except Exception:
+            break
+        time.sleep_ms(50)
     return None
 
 
@@ -1461,6 +1463,16 @@ def run():
 
     # 刚上传完程序：直接进“程序应用”的二级页（选择任务/运行任务/蓝牙下载/蓝牙调试）。
     # 光标停在“选择任务”(第1项)，按一下确定就进去，不会误触“运行任务”。
+    # 刚上传完程序：直接跑这个任务，板子一重启就开始输出，
+    # 不用再手动按「运行任务」。这里千万别先 interact(pages["prog"])——
+    # 那是阻塞菜单循环，进去了 run_task 永远轮不到。
+    if BOOT_PAGE == "run":
+        try:
+            if BOOT_TASK:
+                set_cur_task(BOOT_TASK)
+            run_task()
+        except Exception:
+            pass
     if BOOT_PAGE == "prog":
         try:
             pages["prog"].sel = 1
