@@ -123,6 +123,66 @@ def _send(data):
         print("[tx] 通知 %d/%d 字节 mtu=%d" % (sent, len(data), n))
 
 
+_RESUME_FILE = "/ble_next.txt"
+
+_TX_GAP_MS = 30
+_tx_last = 0
+_tx_pend = bytearray()
+
+
+def send_text(s):
+    """调试用：把一段文本发到已连接的 BLE 中心设备。
+
+    只连着才发；两次发送至少隔 _TX_GAP_MS 毫秒，攒下的超过 480 字节就丢最老的。
+    目的是让 print 变成“不拖慢主循环的信号灯”，严格日志还是走 USB 串口。
+    """
+    global _tx_last, _tx_pend
+    if _conn is None or _tx_handle is None:
+        return
+    try:
+        if not isinstance(s, str):
+            s = str(s)
+    except Exception:
+        return
+    if not s:
+        return
+    _tx_pend.extend(s.encode("utf-8", "ignore"))
+    if len(_tx_pend) > 480:
+        _tx_pend = _tx_pend[-480:]
+    now = time.ticks_ms()
+    if time.ticks_diff(now, _tx_last) < _TX_GAP_MS:
+        return
+    _tx_last = now
+    buf = bytes(_tx_pend)
+    _tx_pend = bytearray()
+    _send(buf)
+
+
+def attach_print_tee(g):
+    """给 exec 用的 globals 装一个 print：同时走 USB 和 BLE。"""
+    try:
+        import builtins
+        real = builtins.print
+    except Exception:
+        real = print
+
+    def _p(*args, **kwargs):
+        try:
+            real(*args, **kwargs)
+        except Exception:
+            pass
+        try:
+            sep = kwargs.get("sep", None)
+            end = kwargs.get("end", None)
+            s = (" " if sep is None else sep).join([str(a) for a in args])
+            s += "\n" if end is None else end
+            send_text(s)
+        except Exception:
+            pass
+
+    g["print"] = _p
+
+
 def _irq(event, data):
     global _conn, _mtu, _rxbuf
     if event == _IRQ_CENTRAL_CONNECT:
@@ -335,6 +395,15 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800):
                     # 跑新的 main.py（蓝牙没法控制 DTR/RTS，只能自己 reset）
                     pending = bytearray()
                     _send(b"\r\nsoft reboot\r\n")
+                    # 留个一次性标记：重启后 boot.py 看到它就把蓝牙重新打开，
+                    # 传完程序电脑端重连就能看 print；标记用完即删，
+                    # 下次重启（比赛）不会再开。
+                    try:
+                        f = open(_RESUME_FILE, "w")
+                        f.write("1")
+                        f.close()
+                    except Exception:
+                        pass
                     time.sleep_ms(150)
                     try:
                         import machine

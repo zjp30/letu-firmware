@@ -508,6 +508,52 @@ class MsgPage:
 
 
 # ---------------- 主程序 ----------------
+BLE_DBG_FILE = "/ble_dbg.txt"
+
+
+def ble_dbg_on():
+    """调试广播开关：/ble_dbg.txt 里是 "1" 才算开；文件不存在 = 关（比赛默认）。"""
+    try:
+        f = open(BLE_DBG_FILE)
+        v = f.read()
+        f.close()
+        return v.strip() == "1"
+    except Exception:
+        return False
+
+
+def set_ble_dbg(v):
+    """开/关蓝牙调试广播，状态写进 flash，重启后保持。"""
+    try:
+        f = open(BLE_DBG_FILE, "w")
+        f.write("1" if v else "0")
+        f.close()
+    except Exception:
+        pass
+    try:
+        import ble_repl
+        ble_repl._debug = False
+        if v:
+            ble_repl.start()
+        else:
+            ble_repl.stop()
+    except Exception:
+        pass
+
+
+def _ble_pick(v):
+    set_ble_dbg(v)
+    beep("done")
+
+
+def ble_page():
+    """系统设置 → 蓝牙调试：比赛前一键关掉，开机就不再初始化蓝牙。"""
+    return GridView([
+        ("打开", icon_ble, (lambda: _ble_pick(True))),
+        ("关闭", icon_info, (lambda: _ble_pick(False))),
+    ], "蓝牙调试", "当前" + ("开" if ble_dbg_on() else "关"))
+
+
 def _ble_state():
     try:
         import ble_repl
@@ -955,6 +1001,16 @@ def run_task():
     src = f.read()
     f.close()
     g = {"__name__": "__task__", "TASK_ID": n, "oled": oled, "i2c": i2c}
+    # 蓝牙调试开着且电脑已连上时，任务里的 print 再发一份到 BLE：
+    # 下载完程序不必插 USB 就能看见输出。比赛时开关是关的，这里连
+    # import 都不会执行，零开销。
+    if ble_dbg_on():
+        try:
+            import ble_repl
+            if ble_repl.is_connected():
+                ble_repl.attach_print_tee(g)
+        except Exception:
+            pass
 
     if ABORT_OK:
         try:
@@ -1236,7 +1292,7 @@ def run():
         ], "修改数据"),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
-            ("语言", icon_list, None),
+            ("蓝牙调试", icon_ble, ble_page),
             ("重置磁盘", icon_data, reset_page),
             ("声音", icon_test, vol_page),
         ], "系统设置"),

@@ -95,6 +95,35 @@ try:
     if installed:
         menu.BOOT_PAGE = "prog"        # 上传完程序直接停到“程序应用”二级页
         _log("open prog page")
+    # 要不要开蓝牙广播：/ble_next.txt（下载完的一次性标记，用完即删）
+    # 或「系统设置 → 蓝牙调试」的常开开关。两者都没有就完全不碰蓝牙，
+    # 比赛就是这么跑的。
+    _want_ble = False
+    try:
+        os.stat("/ble_next.txt")
+        _want_ble = True
+        try:
+            os.remove("/ble_next.txt")
+        except Exception:
+            pass
+        _log("ble_next once")
+    except Exception:
+        pass
+    if not _want_ble:
+        _dbg_fn = getattr(menu, "ble_dbg_on", None)
+        if _dbg_fn is not None:
+            try:
+                _want_ble = _dbg_fn()
+            except Exception:
+                _want_ble = False
+    if _want_ble:
+        try:
+            import ble_repl
+            ble_repl._debug = False
+            ble_repl.start()
+            _log("ble dbg on")
+        except Exception as e:
+            _log("ble dbg fail %r" % (e,))
     menu.run()
 except Exception as e:
     _log("menu crash %r" % (e,))

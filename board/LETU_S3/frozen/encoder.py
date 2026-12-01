@@ -52,6 +52,41 @@ def InitGyro(invert=True, dlpf=0):
 _gyro_ready = False
 _gyro_invert = True
 
+_FLIP_FILE = "/gyro_flip.txt"
+
+
+def gyroFlipped():
+    """当前是否倒置安装：读 /gyro_flip.txt，"1" 为倒置。"""
+    try:
+        f = open(_FLIP_FILE)
+        v = f.read().strip() == "1"
+        f.close()
+        return v
+    except Exception:
+        return False
+
+
+def setGyroFlip(flipped):
+    """设置倒置：写 flash 并立刻改方向、清偏航。屏幕菜单和程序共用这个文件。"""
+    global _gyro_invert
+    _gyro_invert = bool(flipped)
+    try:
+        f = open(_FLIP_FILE, "w")
+        f.write("1" if flipped else "0")
+        f.close()
+    except Exception:
+        pass
+    try:
+        letu.gyro_invert(0 if flipped else 1)
+    except Exception:
+        pass
+    try:
+        letu.yaw_reset(0.0)
+    except Exception:
+        pass
+    return True
+
+
 
 def ensureGyro(invert=None):
     """惰性初始化（Mixly 里"陀螺仪倒置/校准/偏航归零"三块共用）。
