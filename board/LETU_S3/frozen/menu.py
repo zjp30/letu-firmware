@@ -450,7 +450,7 @@ class GridView:
                 oled.ctext(self.title, 2, 0, 1, 12)
             if self.right:
                 # right 可以是字符串，也可以是函数：函数每次绘制都重新求值，
-                # 主菜单右上角的 "BT ON/OFF" 才能跟着蓝牙开关实时变，不必重启。
+                # 主菜单右上角的 "BLE ON/OFF" 才能跟着蓝牙开关实时变，不必重启。
                 _r = self.right() if callable(self.right) else self.right
                 if _r:
                     rw = oled.cwidth(_r, 12)
@@ -1235,7 +1235,7 @@ def make_home():
         ("内置测试", icon_test, None),
         ("修改数据", icon_data, None),
         ("系统设置", icon_sys, None),
-    ], "LetuRobot", lambda: "BT " + _ble_state())
+    ], "LetuRobot", lambda: "BLE " + _ble_state())
 
 
 def run():
@@ -1299,25 +1299,25 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "BT " + _ble_state()),
+        ], "程序应用", lambda: "BLE " + _ble_state()),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
             ("光电", icon_light, None),
             ("马达", icon_play, None),
-        ], "内置测试", lambda: "BT " + _ble_state()),
+        ], "内置测试", lambda: "BLE " + _ble_state()),
         "data": GridView([
             ("陀螺仪", icon_info, gyro_page),
             ("循迹阈值", icon_data, None),
             ("速度KP", icon_data, None),
             ("速度KD", icon_data, None),
-        ], "修改数据", lambda: "BT " + _ble_state()),
+        ], "修改数据", lambda: "BLE " + _ble_state()),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
             ("语言", icon_list, None),
             ("重置磁盘", icon_data, reset_page),
             ("声音", icon_test, vol_page),
-        ], "系统设置", lambda: "BT " + _ble_state()),
+        ], "系统设置", lambda: "BLE " + _ble_state()),
     }
 
     def apply_sel(pg, tag):
