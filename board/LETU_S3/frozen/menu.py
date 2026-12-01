@@ -135,12 +135,10 @@ def beep(kind="press"):
             for _ in range(3):
                 _tone(1000, 65)
                 time.sleep_ms(35)
-        elif kind == "done":               # 上传成功：三声上扬（滴-滴-滴↗）
-            _tone(1800, 70)
-            time.sleep_ms(45)
-            _tone(2200, 70)
-            time.sleep_ms(45)
-            _tone(2700, 90)
+        elif kind == "done":               # 上传/刷机成功：两声短促上扬，不再拖长音
+            _tone(2400, 32)
+            time.sleep_ms(16)
+            _tone(3000, 48)
         else:
             _tone(2500, 28)
     except Exception:
@@ -1461,21 +1459,11 @@ def run():
                 interact(pages[("prog", "test", "data", "sys")[pg.sel]])
                 pg.draw(oled)
 
-    # 刚上传完程序：直接进“程序应用”的二级页（选择任务/运行任务/蓝牙下载/蓝牙调试）。
-    # 光标停在“选择任务”(第1项)，按一下确定就进去，不会误触“运行任务”。
-    # 刚上传完程序：直接跑这个任务，板子一重启就开始输出，
-    # 不用再手动按「运行任务」。这里千万别先 interact(pages["prog"])——
-    # 那是阻塞菜单循环，进去了 run_task 永远轮不到。
-    if BOOT_PAGE == "run":
-        try:
-            if BOOT_TASK:
-                set_cur_task(BOOT_TASK)
-            run_task()
-        except Exception:
-            pass
+    # 刚上传完程序：进“程序应用”四宫格，光标直接停在第一格「运行任务」，
+    # 按一下确定就跑，不用再去挑任务。不自动执行 —— 学生自己按更清楚。
     if BOOT_PAGE == "prog":
         try:
-            pages["prog"].sel = 1
+            pages["prog"].sel = 0
             interact(pages["prog"])
         except Exception:
             pass

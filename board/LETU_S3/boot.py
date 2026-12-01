@@ -71,14 +71,12 @@ try:
     installed, _task_n, _msg = _install()
     _log(_msg if installed else ("no task: " + _msg))
     if installed:
-        _log("AUTO-RUN-ENTER")
         try:
             import menu
-            menu.BOOT_PAGE = "run"
-            menu.BOOT_TASK = _task_n
-            _log("AUTO-RUN-SET")
+            menu.BOOT_PAGE = "prog"        # 停在四宫格，光标在第一格「运行任务」
+            _log("BOOT-PROG-SET")
         except Exception as e:
-            _log("AUTO-RUN-FAIL %r" % (e,))
+            _log("BOOT-PROG-FAIL %r" % (e,))
 except Exception as e:
     _log("install crash %r" % (e,))
 
