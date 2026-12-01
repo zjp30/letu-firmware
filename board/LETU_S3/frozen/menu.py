@@ -939,7 +939,7 @@ def task_exists(n):
 
 def choose_task(n):
     set_cur_task(n)
-    return "PARENT:0"        # 跳回上一页，并把光标停在“运行任务”(第1项)上，方便直接按确定
+    return "PARENT:1"        # 跳回上一页，并把光标停在“运行任务”(第2项)上，方便直接按确定
 
 
 def clear_tasks():
@@ -1277,8 +1277,8 @@ def run():
 
     pages = {
         "prog": GridView([
-            ("运行任务", icon_play, run_task),
             ("选择任务", icon_list, _task_choose_page),
+            ("运行任务", icon_play, run_task),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
         ], "程序应用"),
@@ -1366,11 +1366,11 @@ def run():
                 interact(pages[("prog", "test", "data", "sys")[pg.sel]])
                 pg.draw(oled)
 
-    # 刚上传完程序：直接进“程序应用”的二级页（运行任务/选择任务/蓝牙下载/蓝牙调试）。
-    # 光标停在“选择任务”(第2项)，按一下确定就进去，不会误触“运行任务”。
+    # 刚上传完程序：直接进“程序应用”的二级页（选择任务/运行任务/蓝牙下载/蓝牙调试）。
+    # 光标停在“选择任务”(第1项)，按一下确定就进去，不会误触“运行任务”。
     if BOOT_PAGE == "prog":
         try:
-            pages["prog"].sel = 1
+            pages["prog"].sel = 0
             interact(pages["prog"])
         except Exception:
             pass
