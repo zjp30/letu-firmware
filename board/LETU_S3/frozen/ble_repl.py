@@ -168,8 +168,11 @@ def _send(data):
                 time.sleep_ms(40)
         if not ok:
             break
-        # 每包之间让协议栈回收一次缓冲
-        time.sleep_ms(6)
+        # 只有一次要发多包时才让步。上传脚本时板子每收一块只回 3 个字节，
+        # 单包也硬等 6ms 的话，两千多块累计就是十几秒 —— 这就是
+        # "加了限流之后上传反而变慢" 的原因。
+        if len(data) > n:
+            time.sleep_ms(6)
     if _debug:
         print("[tx] 通知 %d 字节 mtu=%d" % (len(data), n))
 
