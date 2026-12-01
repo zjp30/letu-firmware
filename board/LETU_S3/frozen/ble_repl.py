@@ -29,6 +29,7 @@ _IRQ_CENTRAL_CONNECT = const(1)
 _IRQ_CENTRAL_DISCONNECT = const(2)
 _IRQ_GATTS_WRITE = const(3)
 _IRQ_MTU_EXCHANGED = const(21)
+_IRQ_CONN_UPDATE = const(27)
 
 _FLAG_WRITE_NO_RESPONSE = const(0x0004)
 _FLAG_WRITE = const(0x0008)
@@ -203,6 +204,8 @@ def install_print_tee():
         return False
 
     def _tee(*args, **kwargs):
+        global _debug          # 没有这句，下面 _debug = False 会把它变成局部变量，
+                               # 第一次读取就 NameError —— print 一调用就炸
         try:
             orig(*args, **kwargs)
         except Exception:
@@ -231,8 +234,16 @@ def install_print_tee():
         return False
 
 
+_evs = []          # 最近收到的 BLE 事件，diag() 里打印，用来确认 CONNECT/WRITE 有没有来
+
+
 def _irq(event, data):
     global _conn, _mtu, _rxbuf
+    try:
+        if len(_evs) < 40:
+            _evs.append((event, data[0] if data else -1))
+    except Exception:
+        pass
     if event == _IRQ_CENTRAL_CONNECT:
         _conn = data[0]
         _mtu = 20
@@ -240,20 +251,31 @@ def _irq(event, data):
         print("BLE 已连接 conn=%s" % (data[0],))
     elif event == _IRQ_CENTRAL_DISCONNECT:
         _conn = None
-        time.sleep_ms(200)
+        # 中断里不能睡：NimBLE 的链路监督超时按连接间隔算，卡 200ms 会把
+        # 刚连上的链路直接判死，表现就是“一订阅就断”。
         try:
             _start_adv()
         except Exception:
             pass
         print("BLE 已断开，重新广播")
     elif event == _IRQ_MTU_EXCHANGED:
+        # 这块固件在 peripheral 角色下不上报 _IRQ_CENTRAL_CONNECT(1)，
+        # 只有 MTU(21)/断开(2)/连接参数更新(27)。_conn 以前只靠 CONNECT 赋值，
+        # 于是永远是 None，send_text 第一句就 return —— 电脑端一个字都收不到。
+        # 这三个事件都带 conn_handle，就地补上。
+        _conn = data[0]
         try:
             v = data[1] - 3
             _mtu = 20 if v < 20 else (100 if v > 100 else v)
         except Exception:
             _mtu = 20
         if _debug:
-            print("[mtu] 协商后 = %d" % _mtu)
+            print("[mtu] 协商后 = %d conn=%s" % (_mtu, _conn))
+    elif event == _IRQ_CONN_UPDATE:
+        try:
+            _conn = data[0]
+        except Exception:
+            pass
     elif event == _IRQ_GATTS_WRITE:
         # 能收到写入就说明这条连接是活的，顺便把 conn 记住（有时 CONNECT 事件会错过）
         _conn = data[0]
@@ -501,4 +523,5 @@ def diag():
     print("4 正在广播     :", _adv_ok, "| 设备名:", _name)
     print("5 当前连接     :", _conn, "| 服务中:", _serving)
     print("6 待处理字节   :", len(_rxbuf))
+    print("7 事件记录     :", _evs[-12:])
     print("--- 结束 ---")
