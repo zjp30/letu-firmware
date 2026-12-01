@@ -179,6 +179,37 @@ _RESUME_FILE = "/ble_next.txt"
 _TX_GAP_MS = 30
 _tx_last = 0
 _tx_pend = bytearray()
+_flush_n = 0       # 只给自己看：前几次 flush 写进 btlog，确认输出真的发出去了
+
+
+def make_tee_print():
+    """做一个 print：USB 和蓝牙双写。
+
+    不能靠替换 builtins.print —— 菜单、boot、各驱动模块来回 import，
+    builtins 里那份随时可能被换掉或压根没换成功（实测 _tee_installed=False
+    时程序跑得欢，蓝牙一个字都没有）。用户程序的 globals 里直接塞这一份，
+    走 sys.stdout 写 USB、走 send_text 写蓝牙，绕开所有中间人。
+    """
+
+    def _p(*args, **kwargs):
+        try:
+            sep = kwargs.get("sep", None)
+            end = kwargs.get("end", None)
+            s = (" " if sep is None else sep).join([str(a) for a in args])
+            s += "\n" if end is None else end
+        except Exception:
+            return
+        try:
+            import sys
+            sys.stdout.write(s)
+        except Exception:
+            pass
+        try:
+            send_text(s)
+        except Exception:
+            pass
+
+    return _p
 
 
 def _flush_tx():
@@ -189,6 +220,13 @@ def _flush_tx():
     buf = bytes(_tx_pend)
     _tx_pend = bytearray()
     _tx_last = time.ticks_ms()
+    try:
+        global _flush_n
+        if _flush_n < 3:
+            _flush_n += 1
+            _btlog("flush#%d %dB conn=%s" % (_flush_n, len(buf), _conn))
+    except Exception:
+        pass
     _send(buf)
 
 
@@ -598,6 +636,10 @@ def is_connected():
 def _run_bg_code(code, name="<ble-run>"):
     """后台线程跑一段用户程序（含死循环也不会卡住 BLE 服务线程）。"""
     g = {"__name__": "__main__"}
+    try:
+        g["print"] = make_tee_print()
+    except Exception:
+        pass
 
     def _w():
         try:
@@ -715,8 +757,12 @@ def _start_main_bg():
     if src is None:
         _btlog("main: 没找到程序")
         return False
-    _btlog("main: 运行 " + str(path) + " %dB" % len(src))
+    _btlog("main: 运行 %s %dB tee=%s tx=%s" % (path, len(src), _tee_installed, _tx_handle))
     g = {"__name__": "__main__"}
+    try:
+        g["print"] = make_tee_print()
+    except Exception:
+        pass
 
     def _w():
         try:
