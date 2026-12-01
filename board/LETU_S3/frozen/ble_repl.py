@@ -473,43 +473,30 @@ def start(name_prefix=None):
     global _ble, _tx_handle, _rx_handle
     if _ble is not None and _adv_ok:
         return True
-    # 上一次 stop() 刚把协议栈关掉时，紧接着 active(True) 经常失败：
-    # 返回不报错但一个广播包都不发 —— 表现就是"点了蓝牙下载，电脑却搜不到设备"。
-    # 这里每次先彻底关一次再开，失败就退避重试。
-    last_err = None
-    for _try in range(3):
+    if _ble is None:
+        # 第一次上电：建协议栈，必须等够 2 秒广播才真的出包
         try:
-            b = bluetooth.BLE()
+            _ble = bluetooth.BLE()
+            _ble.active(True)
             try:
-                b.active(False)
+                _ble.config(mtu=247)
             except Exception:
                 pass
-            time.sleep_ms(250)
-            b.active(True)
-            _ble = b
-            last_err = None
-            _btlog("start: active OK try=%d" % _try)
-            # MTU 必须主动往上要：MicroPython 的 ATT 默认上限只有 23，
-            # 电脑那边就算想用 247 也只能协商到 23，一包 20 字节，
-            # 传 50KB 脚本要两千多包 —— 这就是"上传特别慢"的根。
-            try:
-                b.config(mtu=247)
-                _btlog("start: mtu 请求 247")
-            except Exception as e:
-                _btlog("start: mtu 请求失败 %r" % (e,))
-            break
         except Exception as e:
-            last_err = e
+            print("蓝牙初始化失败:", e)
             _ble = None
-            _btlog("start: active FAIL try=%d %r" % (_try, e))
-            time.sleep_ms(400)
-    if last_err is not None:
-        print("蓝牙初始化失败:", last_err)
-        return False
-    # 协议栈 active(True) 之后不是立刻就绪：紧接着注册服务有概率“返回句柄但没进表”，
-    # 紧接着广播更是会“返回成功但一个包都不发”（扫不到、连不上）。
-    # 实测要等够 2 秒，广播才真的出去 —— 这是本机最大的一个坑。
-    time.sleep_ms(2000)
+            return False
+        time.sleep_ms(2000)
+    else:
+        # 已经建过协议栈（stop 只停广播、不关栈），这里只把它重新拉起来。
+        # 以前 stop 里 active(False) 再 active(True)，第二次经常失败 ——
+        # 表现就是"断开后再点蓝牙下载，电脑搜不到设备"。
+        try:
+            if not _ble.active():
+                _ble.active(True)
+                time.sleep_ms(600)
+        except Exception:
+            pass
     try:
         _ble.irq(_irq)
         # MicroPython 文档明确要求：注册服务前必须先停掉广播
@@ -543,16 +530,20 @@ def start_service(idle_limit_ms=0):
     米思齐连上后先在串口上找 ">>>"，板子一声不吭，于是表现为
     “连着但一个字节都收不到”。这里补上真正的服务线程。
     """
-    global _svc_on
+    global _svc_on, _serving
     if _svc_on:
         return True
     if not start():
         return False
+    # _serving 和 _svc_on 都要在起线程之前置好：线程一跑起来就检查 _serving，
+    # 晚一步置位它直接退出，页面看到 _svc_on 变 False 就会"进去秒退"。
+    _serving = True
+    _svc_on = True
 
     def _worker():
         global _svc_on
         try:
-            run(idle_limit_ms=idle_limit_ms)
+            run(idle_limit_ms=idle_limit_ms, _already_started=True)
         except Exception as e:
             try:
                 print("[svc] 退出 %r" % (e,))
@@ -561,8 +552,9 @@ def start_service(idle_limit_ms=0):
                 pass
         finally:
             _svc_on = False
-            # 服务线程结束（电脑断开 / 长按退出）就顺手关干净，
-            # 不留广播、不留 BLE 会话 —— 下次要用得回菜单重新打开。
+            _serving = False
+            # 线程结束（电脑点断开 / 长按退出）就把广播收掉。
+            # 只停广播、不关协议栈，下次点蓝牙下载几十毫秒就能重开。
             try:
                 stop()
             except Exception:
@@ -575,10 +567,11 @@ def start_service(idle_limit_ms=0):
         except Exception:
             pass
         _thread.start_new_thread(_worker, ())
-        _svc_on = True
         return True
     except Exception as e:
         print("后台服务线程起不来:", e)
+        _svc_on = False
+        _serving = False
         return False
 
 
@@ -612,16 +605,16 @@ def stop():
                     time.sleep_ms(120)
             except Exception:
                 pass
+            # 不再 active(False)：关栈之后重新开，在这块固件上第二次经常
+            # 起不来（搜不到设备 / 连上没服务）。停广播 + 踢掉连接已经
+            # 满足"关闭"语义——扫不到、也连不上，但栈还在，下次秒开。
             try:
                 b.gap_advertise(None)
             except Exception:
                 pass
-            try:
-                b.active(False)
-            except Exception:
-                pass
     finally:
-        _ble = None
+        # 不清 _ble：协议栈留着待命，下次 start() 只需重新注册服务 + 广播，
+        # 几十毫秒就绪。关掉再建一次的话，第二次经常起不来看起来就是"连不上"。
         _conn = None
         _adv_ok = False
 
@@ -789,20 +782,22 @@ def _start_main_bg():
         return False
 
 
-def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
+def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_started=False):
     """阻塞服务：把 BLE 当串口 REPL。
 
     idle_limit_ms : 超过这么久没有连接/收发就自动退出（0 = 不退出）
     key_pin       : 给一个 Pin，长按 key_long_ms 也能退出（菜单里当“关闭”键用）
     on_link       : 回调 on_link(True/False)，连接建立或断开时各调一次，用来刷屏
+    _already_started : start_service() 已经开过广播，这里不要再来一遍
     """
     global _serving, _rxbuf, _disc_ms, _ever_rx, _need_adv, _conn
     # _need_adv / _conn 必须一起声明：下面断开分支要给它们赋值，
     # 少写一个就会变成局部变量，函数一跑就 UnboundLocalError，
     # 服务线程当场死掉 —— 表现就是"点进蓝牙下载马上就退出"。
-    if not start():
-        print("启动失败，无法进入 BLE 下载模式")
-        return False
+    if not _already_started:
+        if not start():
+            print("启动失败，无法进入 BLE 下载模式")
+            return False
     _serving = True
     _disc_ms = 0
     _ever_rx = False

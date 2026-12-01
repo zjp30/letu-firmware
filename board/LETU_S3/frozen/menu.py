@@ -635,13 +635,11 @@ def ble_download():
         except Exception:
             pass
 
+    # 先把页面画出来再去开蓝牙：start() 首次要等 2 秒广播才真出包，
+    # 先画图的话点是秒进，不会给人"点了没反应"的感觉。
+    _show(False)
     try:
-        # 这里不能再单独 start()：run() 内部第一件事就是 start()，
-        # 前面先开过一次会让 run 拿 False 直接打印"启动失败"退出 ——
-        # 表现就是点进蓝牙下载一到两秒就弹回菜单，根本来不及配对。
         if not ble_repl.start_service():
-            # 上一次 stop() 刚把协议栈关掉时，立刻 active(True) 常常失败，
-            # 隔一会儿再来一次基本都能起来。
             time.sleep_ms(500)
             ble_repl.start_service()
         ble_repl.install_print_tee()
@@ -659,9 +657,8 @@ def ble_download():
         try:
             if getattr(ble_repl, "_upload_done", False):
                 ble_repl._upload_done = False
-                _show_done()
-                time.sleep_ms(700)
-                # 退回四宫格，光标落在左上角第一个「运行任务」上
+                # 不再先画"上传完成"再等 700ms：来回切屏反而不流畅，
+                # 直接退回四宫格，光标落在左上角「运行任务」。
                 try:
                     pages["prog"].sel = 0
                 except Exception:
