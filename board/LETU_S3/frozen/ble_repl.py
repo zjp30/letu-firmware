@@ -645,7 +645,10 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
     key_pin       : 给一个 Pin，长按 key_long_ms 也能退出（菜单里当“关闭”键用）
     on_link       : 回调 on_link(True/False)，连接建立或断开时各调一次，用来刷屏
     """
-    global _serving, _rxbuf, _disc_ms, _ever_rx
+    global _serving, _rxbuf, _disc_ms, _ever_rx, _need_adv, _conn
+    # _need_adv / _conn 必须一起声明：下面断开分支要给它们赋值，
+    # 少写一个就会变成局部变量，函数一跑就 UnboundLocalError，
+    # 服务线程当场死掉 —— 表现就是"点进蓝牙下载马上就退出"。
     if not start():
         print("启动失败，无法进入 BLE 下载模式")
         return False

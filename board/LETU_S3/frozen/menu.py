@@ -639,7 +639,11 @@ def ble_download():
         # 这里不能再单独 start()：run() 内部第一件事就是 start()，
         # 前面先开过一次会让 run 拿 False 直接打印"启动失败"退出 ——
         # 表现就是点进蓝牙下载一到两秒就弹回菜单，根本来不及配对。
-        ble_repl.start_service()
+        if not ble_repl.start_service():
+            # 上一次 stop() 刚把协议栈关掉时，立刻 active(True) 常常失败，
+            # 隔一会儿再来一次基本都能起来。
+            time.sleep_ms(500)
+            ble_repl.start_service()
         ble_repl.install_print_tee()
     except Exception:
         pass
@@ -650,6 +654,7 @@ def ble_download():
     # 长按 D46 只是手动退出这一页，同样不关蓝牙 —— 关蓝牙只有两条路：
     # 米思齐页面点「断开」，或菜单「系统设置 → 蓝牙调试 → 关闭」。
     shown = False
+    svc_was_on = bool(getattr(ble_repl, "_svc_on", False))
     while True:
         try:
             if getattr(ble_repl, "_upload_done", False):
@@ -658,7 +663,11 @@ def ble_download():
                 time.sleep_ms(700)
                 break
             # 电脑点了「断开」：板子那边已经收掉广播和连接，这页也别再挂着
-            if not getattr(ble_repl, "_svc_on", True):
+            _on = bool(getattr(ble_repl, "_svc_on", False))
+            if _on:
+                svc_was_on = True
+            elif svc_was_on:
+                # 必须是"开过又变关"才算用户断开；启动本来就失败的情况不能秒退
                 break
             conn = ble_repl.is_connected()
             if conn != shown:
