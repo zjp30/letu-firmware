@@ -383,9 +383,10 @@ def start(name_prefix=None):
         print("蓝牙初始化失败:", e)
         _ble = None
         return False
-    # 协议栈 active(True) 之后不是立刻就绪，紧接着注册服务有概率“返回句柄但没进表”，
-    # 中心设备于是只看到 GAP/GATT 两个标准服务、查不到 NUS，表现就是连上收不到数据。
-    time.sleep_ms(300)
+    # 协议栈 active(True) 之后不是立刻就绪：紧接着注册服务有概率“返回句柄但没进表”，
+    # 紧接着广播更是会“返回成功但一个包都不发”（扫不到、连不上）。
+    # 实测要等够 2 秒，广播才真的出去 —— 这是本机最大的一个坑。
+    time.sleep_ms(2000)
     try:
         _ble.irq(_irq)
         # MicroPython 文档明确要求：注册服务前必须先停掉广播
