@@ -666,12 +666,25 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
         # 电脑断开后不立刻收摊：宽限 1.5 秒，期间重连就当没断过。
         # 米思齐常"连上→发现没服务→马上断开重连"，一刀切会把刚开的页面打死。
         if _disc_ms and time.ticks_diff(time.ticks_ms(), _disc_ms) > 1500:
-            # 断开就是断开：广播收掉、服务线程退出，回菜单。
-            # 下次要用，重新点「蓝牙下载」或「蓝牙调试→打开」，从头走一遍
-            # active→等2秒→注册服务→广播。留个后台线程空等反而会出现
-            # “电脑显示已连接、板子一个字都不发”的僵尸状态。
-            print("电脑已断开，关闭蓝牙服务")
-            break
+            # 电脑断开不等于用户要关蓝牙：米思齐上传脚本和打开串口监视器
+            # 是两个阶段，中间会自己断开重连一次。这里收摊的话，程序刚上传完
+            # 连接就没了，串口监视器挂上去一个字都收不到。
+            # 真正的"关掉蓝牙"由下面那条 #LETU-BYEBYE 命令触发（米思齐点断开时发）。
+            print("电脑断开，等重连")
+            _conn = None
+            connected_prev = False
+            _disc_ms = 0
+            _ever_rx = False
+            _need_adv = True
+        # 米思齐点「断开」时先发这条暗号再关连接，这样"用户要关"和
+        # "网页自己重连"能分得清，不会互相误杀。
+        try:
+            if b"#LETU-BYEBYE" in _rxbuf:
+                print("电脑点了断开，关闭蓝牙服务")
+                _serving = False
+                break
+        except Exception:
+            pass
         pump()      # 断开后在这里把广播补回来
         # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关。
         # 这里不能靠 _conn 判断是否已连接：这块 NimBLE 常漏报 CONNECT(1)，

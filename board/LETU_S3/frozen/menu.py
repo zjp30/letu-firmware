@@ -657,6 +657,9 @@ def ble_download():
                 _show_done()
                 time.sleep_ms(700)
                 break
+            # 电脑点了「断开」：板子那边已经收掉广播和连接，这页也别再挂着
+            if not getattr(ble_repl, "_svc_on", True):
+                break
             conn = ble_repl.is_connected()
             if conn != shown:
                 shown = conn
