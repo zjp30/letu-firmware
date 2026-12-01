@@ -497,6 +497,29 @@ class GridView:
         if n:
             self.sel = (self.sel + d) % n
 
+    def draw_right(self, oled):
+        """只重画右上角那块（BLE ON/OFF），不整页 fill，所以不闪屏。
+
+        菜单没有动画，空闲时以前一次重绘都不做，右上角那串状态和
+        “断开后补广播”就一直没人推动。空闲 tick 里调这个。
+        """
+        if not self.right:
+            return
+        try:
+            _r = self.right() if callable(self.right) else self.right
+        except Exception:
+            return
+        if not _r:
+            return
+        try:
+            # 分页 "n/m" 最左到 x=55（3 字符），从 76 开始擦不会碰它
+            oled.fill_rect(76, 0, 46, 11, 0)
+            rw = oled.cwidth(_r, 12)
+            oled.ctext(_r, 121 - rw, 0, 1, 12)
+            oled.show()
+        except Exception:
+            pass
+
 
 class MsgPage:
     def __init__(self, lines):
@@ -538,7 +561,8 @@ def set_ble_dbg(v):
         import ble_repl
         ble_repl._debug = False
         if v:
-            ble_repl.start()
+            # 起完整服务（广播 + 后台 REPL 线程），不是只 start()
+            ble_repl.start_service()
             # 装全局 print 双写：菜单里打开蓝牙后，任务/驱动的 print 也要能进
             # 蓝牙串口。以前只有 boot.py 的开机分支装，从菜单开的那条路漏了，
             # 电脑端因此一个字都收不到。
@@ -614,8 +638,10 @@ def ble_download():
         pass
     _show(False)
     ok_pin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
+    # 不设空闲超时：米思齐从握手到编译上传经常超过 20 秒，超时退出会让它
+    # 卡在“已连接但无响应”。退出只有长按 D46 一条路。
     try:
-        ble_repl.run(idle_limit_ms=20000, key_pin=ok_pin, on_link=_show)
+        ble_repl.run(idle_limit_ms=0, key_pin=ok_pin, on_link=_show)
     except Exception:
         pass
     # 注意：这里故意不调 ble_repl.stop()。
@@ -1351,6 +1377,28 @@ def run():
             except Exception:
                 pass
 
+    _ble_tick_last = [0]
+
+    def _ble_tick(pg):
+        """空闲时定期刷右上角的 BLE 状态，并顺手补断开后欠的广播。
+
+        ble_repl 断开后只是置了 _need_adv，真正 gap_advertise 得在中断之外做；
+        菜单以前空闲什么都不干，于是断开就再也广播不出来、也重连不上。
+        """
+        try:
+            import ble_repl
+            ble_repl.pump()
+        except Exception:
+            pass
+        now = time.ticks_ms()
+        if time.ticks_diff(now, _ble_tick_last[0]) < 500:
+            return
+        _ble_tick_last[0] = now
+        try:
+            pg.draw_right(oled)
+        except Exception:
+            pass
+
     def interact(pg):
         """进入一个页面，长按 D46 返回上一层；返回值 None=正常返回，"PARENT:n"=要求上移一层并落光标。"""
         pg.draw(oled)
@@ -1358,6 +1406,7 @@ def run():
             key = k.poll()
             if not key:
                 _panel_retry_tick()
+                _ble_tick(pg)
                 time.sleep_ms(20)
                 continue
             if key == "back":
@@ -1395,6 +1444,7 @@ def run():
             key = k.poll()
             if not key:
                 _panel_retry_tick()
+                _ble_tick(pg)
                 time.sleep_ms(20)
                 continue
             if key == "up":

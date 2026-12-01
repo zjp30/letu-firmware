@@ -120,7 +120,9 @@ try:
         try:
             import ble_repl
             ble_repl._debug = False
-            ble_repl.start()
+            # 起后台 REPL 服务线程：只 start() 的话板子只广播+镜像 print，
+            # 米思齐发进来的命令没人读、没人应答，表现就是“连上但收不到数据”。
+            ble_repl.start_service()
             try:
                 ble_repl.install_print_tee()   # print 同时进蓝牙串口 serial_BT
             except Exception:

@@ -23,6 +23,7 @@ import sys
 import io
 import os
 import time
+import micropython
 from micropython import const
 
 _IRQ_CENTRAL_CONNECT = const(1)
@@ -235,10 +236,73 @@ def install_print_tee():
 
 
 _evs = []          # 最近收到的 BLE 事件，diag() 里打印，用来确认 CONNECT/WRITE 有没有来
+_need_adv = False  # 断开后待补广播：NimBLE 不允许在 IRQ 里 gap_advertise
+_adv_ts = 0        # 断开时刻，用来等协议栈把链路资源放开
+_ADV_DELAY_MS = 2000
+
+
+def pump():
+    """在中断之外补广播。断开时把 _need_adv 置位，由主循环或状态查询补上。
+
+    以前是在 _IRQ_CENTRAL_DISCONNECT 里直接 _start_adv()，被 try 吞掉异常，
+    表现就是断开后不再广播、扫不到设备、标题栏永远 OFF，重连也连不回来。
+
+    有两点必须躲开：
+    1. gap_advertise 在 IRQ 上下文里调不动，得挪到主循环；
+    2. 断开瞬间重开广播，NimBLE 会返回成功但实际没发出去（扫描扫不到），
+       所以断开后先等 _ADV_DELAY_MS 让链路资源释放再重开。
+    """
+    global _need_adv, _adv_ok, _adv_ts
+    if not _need_adv:
+        return
+    if _ble is None:
+        _need_adv = False
+        return
+    if time.ticks_diff(time.ticks_ms(), _adv_ts) < _ADV_DELAY_MS:
+        return
+    try:
+        _ble.gap_advertise(None)
+    except Exception:
+        pass
+    ok = False
+    try:
+        ok = _start_adv()
+    except Exception:
+        ok = False
+    if ok:
+        _need_adv = False
+    else:
+        # 没成再等一轮，别把标志清掉导致再也不试
+        _adv_ts = time.ticks_ms()
+
+
+def _adv_now(_arg=None):
+    """在主上下文重开广播（由 micropython.schedule 从断开中断里调度进来）。
+
+    断开后 controller 要几百毫秒才把链路资源放开，这段时间里
+    gap_advertise 会返回成功但实际一个包都不发 —— 表现就是扫描扫不到、
+    连不回去。所以这里既等待又重试。
+    """
+    global _need_adv
+    for _i in range(15):
+        time.sleep_ms(60)
+        if _ble is None:
+            _need_adv = False
+            return
+        try:
+            _ble.gap_advertise(None)
+        except Exception:
+            pass
+        try:
+            if _start_adv():
+                _need_adv = False
+                return
+        except Exception:
+            pass
 
 
 def _irq(event, data):
-    global _conn, _mtu, _rxbuf
+    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts
     try:
         if len(_evs) < 40:
             _evs.append((event, data[0] if data else -1))
@@ -251,13 +315,17 @@ def _irq(event, data):
         print("BLE 已连接 conn=%s" % (data[0],))
     elif event == _IRQ_CENTRAL_DISCONNECT:
         _conn = None
-        # 中断里不能睡：NimBLE 的链路监督超时按连接间隔算，卡 200ms 会把
-        # 刚连上的链路直接判死，表现就是“一订阅就断”。
+        # 中断里既不能睡也不能调 gap_advertise：睡 200ms 会让链路监督把刚连上的
+        # 链路判死（“一订阅就断”），直接重广播又会被 NimBLE 拒绝。只置标志，
+        # 交给主循环 / 状态查询延后补。
+        _need_adv = True
+        _adv_ts = time.ticks_ms()
+        # IRQ 里不能碰 gap_advertise，用 schedule 丢回主上下文
         try:
-            _start_adv()
+            micropython.schedule(_adv_now, 0)
         except Exception:
             pass
-        print("BLE 已断开，重新广播")
+        print("BLE 已断开")
     elif event == _IRQ_MTU_EXCHANGED:
         # 这块固件在 peripheral 角色下不上报 _IRQ_CENTRAL_CONNECT(1)，
         # 只有 MTU(21)/断开(2)/连接参数更新(27)。_conn 以前只靠 CONNECT 赋值，
@@ -325,6 +393,50 @@ def start(name_prefix=None):
     return ok
 
 
+_svc_on = False
+
+
+def start_service(idle_limit_ms=0):
+    """在后台线程里起 REPL 服务，让米思齐发进来的命令真的被执行。
+
+    以前菜单「蓝牙调试→打开」和 boot.py 开机分支只调 start()：
+    只广播 + 把 print 镜像出去，没人读 _rxbuf、没人应答 Ctrl-A。
+    米思齐连上后先在串口上找 ">>>"，板子一声不吭，于是表现为
+    “连着但一个字节都收不到”。这里补上真正的服务线程。
+    """
+    global _svc_on
+    if _svc_on:
+        return True
+    if not start():
+        return False
+
+    def _worker():
+        global _svc_on
+        try:
+            run(idle_limit_ms=idle_limit_ms)
+        except Exception as e:
+            try:
+                print("[svc] 退出 %r" % (e,))
+                sys.print_exception(e)
+            except Exception:
+                pass
+        finally:
+            _svc_on = False
+
+    try:
+        import _thread
+        try:
+            _thread.stack_size(14 * 1024)
+        except Exception:
+            pass
+        _thread.start_new_thread(_worker, ())
+        _svc_on = True
+        return True
+    except Exception as e:
+        print("后台服务线程起不来:", e)
+        return False
+
+
 def stop():
     global _ble, _conn, _adv_ok, _serving
     _serving = False
@@ -340,6 +452,8 @@ def stop():
 
 
 def is_connected():
+    # 菜单标题栏每次刷屏都会问一次，正好顺手把断开后欠的广播补上
+    pump()
     return _conn is not None
 
 
@@ -402,6 +516,7 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
     connected_prev = False
 
     while _serving:
+        pump()      # 断开后在这里把广播补回来
         # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关
         if _conn is not None and not connected_prev:
             connected_prev = True
