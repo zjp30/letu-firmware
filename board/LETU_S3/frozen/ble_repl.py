@@ -497,6 +497,31 @@ def is_connected():
 
 
 # ---------------- raw REPL 服务 ----------------
+def _run_bg_code(code, name="<ble-run>"):
+    """后台线程跑一段用户程序（含死循环也不会卡住 BLE 服务线程）。"""
+    g = {"__name__": "__main__"}
+
+    def _w():
+        try:
+            exec(compile(code, name, "exec"), g)
+        except Exception as e:
+            try:
+                sys.print_exception(e)
+            except Exception:
+                pass
+
+    try:
+        import _thread
+        try:
+            _thread.stack_size(12 * 1024)
+        except Exception:
+            pass
+        _thread.start_new_thread(_w, ())
+        return True
+    except Exception:
+        return False
+
+
 def _exec(cmd_bytes):
     """执行一段代码，返回 (stdout_bytes, stderr_bytes)
 
@@ -519,6 +544,12 @@ def _exec(cmd_bytes):
     g["print"] = _cap_print
     try:
         code = cmd_bytes.decode("utf-8")
+        # 整段用户程序（带死循环/长循环）不能在服务线程里同步跑：
+        # 一卡住就再也回不了包，米思齐那边看着"已连接"却永远没数据。
+        # 这种丢后台线程，立刻回一个空结果，连接继续保持。
+        if ("while True" in code or "while 1" in code) and ("print(" in code or "letu" in code):
+            if _run_bg_code(code):
+                return b"", b""
         exec(compile(code, "<ble>", "exec"), g)
     except Exception as e:
         try:
@@ -531,6 +562,48 @@ def _exec(cmd_bytes):
         except Exception:
             pass
     return out.getvalue().encode("utf-8", "ignore"), err.getvalue().encode("utf-8", "ignore")
+
+
+_main_bg_on = False
+
+
+def _start_main_bg():
+    """/main.py 丢后台线程跑，绝不重启 —— 一重启蓝牙就断，米思齐立刻没数据。
+
+    程序里的 print 走全局 _tee（蓝牙下载/蓝牙调试打开时装的），
+    所以后台跑起来之后串口监视器能一直看到输出。
+    """
+    global _main_bg_on
+    if _main_bg_on:
+        return True
+    try:
+        src = open("/main.py").read()
+    except Exception:
+        return False
+    g = {"__name__": "__main__"}
+
+    def _w():
+        try:
+            exec(compile(src, "<main>", "exec"), g)
+        except Exception as e:
+            try:
+                sys.print_exception(e)
+            except Exception:
+                pass
+
+    try:
+        import _thread
+        try:
+            _thread.stack_size(12 * 1024)
+        except Exception:
+            pass
+        _thread.start_new_thread(_w, ())
+        _main_bg_on = True
+        return True
+    except Exception as e:
+        if _debug:
+            print("[ble] 起 main 线程失败:", e)
+        return False
 
 
 def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
@@ -640,26 +713,17 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
                     o, e = _exec(cmd)
                     _send(o + b"\x04" + e + b"\x04" + b">")
                 else:
-                    # 普通模式下 Ctrl-D = 软重启：米思齐传完文件后靠这个让板子
-                    # 跑新的 main.py（蓝牙没法控制 DTR/RTS，只能自己 reset）
+                    # 普通模式 Ctrl-D：米思齐上传完就发这一个字节。
+                    # 以前这里 machine.reset()，一重启蓝牙链路就断，米思齐
+                    # 上面还挂着"已连接"，实际一个字节都收不到 —— 这就是
+                    # "程序运行没数据"的根子。现在不重启：把刚传进来的
+                    # /main.py 丢到后台线程跑，连接保持，print 继续回传。
                     pending = bytearray()
-                    _send(b"\r\nsoft reboot\r\n")
-                    # 留个一次性标记：重启后 boot.py 看到它就把蓝牙重新打开，
-                    # 传完程序电脑端重连就能看 print；标记用完即删，
-                    # 下次重启（比赛）不会再开。
-                    try:
-                        f = open(_RESUME_FILE, "w")
-                        f.write("1")
-                        f.close()
-                    except Exception:
-                        pass
-                    time.sleep_ms(150)
-                    try:
-                        import machine
-                        machine.reset()
-                    except Exception as _e:
-                        if _debug:
-                            print("[reboot] 失败:", _e)
+                    if _start_main_bg():
+                        _send(b"\r\nrun main.py\r\n")
+                        print("[ble] main.py 后台启动")
+                    else:
+                        _send(b"\r\n>>> ")
             elif code in (0x0d, 0x0a):
                 if mode_raw:
                     pending.extend(bytes((code,)))

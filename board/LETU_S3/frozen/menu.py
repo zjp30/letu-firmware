@@ -51,7 +51,7 @@ BOOT_TASK = None       # boot.py 上传完程序时填任务号，run 分支直�
 # 所以这里直接自己翻引脚，不碰 LEDC，也就不会影响电机。
 BEEP_PIN = 45
 VOL_FILE = "/volume.txt"
-VOL = 3                         # 0=无声 1=小声 2=中声 3=大声
+VOL = 1                         # 0=无声 1=小声 2=中声 3=大声（默认小声）
 _DUTY = (0.0, 0.16, 0.32, 0.5)  # 高电平占一个周期的比例：占空比最大半个周期，越大越响
 _bz = None
 
@@ -65,7 +65,7 @@ def load_vol():
         f.close()
         VOL = max(0, min(3, int(s.strip())))
     except Exception:
-        VOL = 3
+        VOL = 1
 
 
 def save_vol():
@@ -135,10 +135,12 @@ def beep(kind="press"):
             for _ in range(3):
                 _tone(1000, 65)
                 time.sleep_ms(35)
-        elif kind == "done":               # 上传/刷机成功：两声短促上扬，不再拖长音
-            _tone(2400, 32)
-            time.sleep_ms(16)
-            _tone(3000, 48)
+        elif kind == "done":               # 上传/刷机成功：三声上扬（滴-滴-滴↗）
+            _tone(1800, 70)
+            time.sleep_ms(45)
+            _tone(2200, 70)
+            time.sleep_ms(45)
+            _tone(2700, 90)
         else:
             _tone(2500, 28)
     except Exception:
