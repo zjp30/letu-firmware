@@ -478,9 +478,17 @@ def start_service(idle_limit_ms=0):
 
 def stop():
     global _ble, _conn, _adv_ok, _serving, _disc_ms, _ever_rx
+    global _svc_on, _tx_handle, _rx_handle, _mtu
     _serving = False
     _disc_ms = 0
     _ever_rx = False
+    # 这几项必须一起清：只清 _ble 不清 _svc_on，下次 start_service() 会
+    # 立刻 return True 假成功 —— 页面显示“已开启”但一点广播都不发，
+    # 表现就是“串口又没数据”。句柄不清，重新注册服务后也可能用旧句柄发。
+    _svc_on = False
+    _tx_handle = None
+    _rx_handle = None
+    _mtu = 20
     b = _ble
     try:
         if b:
@@ -658,13 +666,12 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None):
         # 电脑断开后不立刻收摊：宽限 1.5 秒，期间重连就当没断过。
         # 米思齐常"连上→发现没服务→马上断开重连"，一刀切会把刚开的页面打死。
         if _disc_ms and time.ticks_diff(time.ticks_ms(), _disc_ms) > 1500:
-            # 不断线程：重连后还能继续收发（以前这里 break，重连就彻底没数据）
-            print("电脑已断开，等重连")
-            _conn = None
-            connected_prev = False
-            _disc_ms = 0
-            _ever_rx = False
-            _need_adv = True
+            # 断开就是断开：广播收掉、服务线程退出，回菜单。
+            # 下次要用，重新点「蓝牙下载」或「蓝牙调试→打开」，从头走一遍
+            # active→等2秒→注册服务→广播。留个后台线程空等反而会出现
+            # “电脑显示已连接、板子一个字都不发”的僵尸状态。
+            print("电脑已断开，关闭蓝牙服务")
+            break
         pump()      # 断开后在这里把广播补回来
         # 刚连上：先吐一次欢迎语 + 普通提示符，让等候 ">>>" 的上传工具能立刻过关。
         # 这里不能靠 _conn 判断是否已连接：这块 NimBLE 常漏报 CONNECT(1)，
