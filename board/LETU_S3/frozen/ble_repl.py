@@ -149,10 +149,9 @@ def send_text(s):
     _tx_pend.extend(s.encode("utf-8", "ignore"))
     if len(_tx_pend) > 480:
         _tx_pend = _tx_pend[-480:]
-    now = time.ticks_ms()
-    if time.ticks_diff(now, _tx_last) < _TX_GAP_MS:
-        return
-    _tx_last = now
+    # 不再按 30ms 节流：以前窗口内的数据攒着等下一次 print 才发，
+    # 若之后没有 print，最后一截就永远留在 _tx_pend 里 —— 表现就是
+    # “连着蓝牙但一个字都收不到”。这里直接发完，_send 内部按 mtu 分片。
     buf = bytes(_tx_pend)
     _tx_pend = bytearray()
     _send(buf)

@@ -539,6 +539,13 @@ def set_ble_dbg(v):
         ble_repl._debug = False
         if v:
             ble_repl.start()
+            # 装全局 print 双写：菜单里打开蓝牙后，任务/驱动的 print 也要能进
+            # 蓝牙串口。以前只有 boot.py 的开机分支装，从菜单开的那条路漏了，
+            # 电脑端因此一个字都收不到。
+            try:
+                ble_repl.install_print_tee()
+            except Exception:
+                pass
         else:
             ble_repl.stop()
     except Exception:
@@ -559,11 +566,21 @@ def ble_page():
 
 
 def _ble_state():
+    """标题栏右侧状态：ON=有设备连着，--=在广播但没人连，OFF=蓝牙没开。
+
+    以前直接读 _adv_ok（广播标志），只要广播着就一直 ON ——
+    米思齐那边断开后屏幕还显示 ON，看起来像没断干净。
+    """
     try:
         import ble_repl
-        return "ON" if getattr(ble_repl, "_adv_ok", False) else "OFF"
     except Exception:
-        return "N/A"
+        return "--"
+    try:
+        if not getattr(ble_repl, "_adv_ok", False):
+            return "OFF"
+        return "ON" if ble_repl.is_connected() else "--"
+    except Exception:
+        return "--"
 
 
 def ble_download():
@@ -589,6 +606,10 @@ def ble_download():
 
     try:
         ble_repl.start()
+        try:
+            ble_repl.install_print_tee()
+        except Exception:
+            pass
     except Exception:
         pass
     _show(False)
@@ -1026,13 +1047,15 @@ def run_task():
     # 蓝牙调试开着且电脑已连上时，任务里的 print 再发一份到 BLE：
     # 下载完程序不必插 USB 就能看见输出。比赛时开关是关的，这里连
     # import 都不会执行，零开销。
-    if ble_dbg_on():
-        try:
-            import ble_repl
-            if ble_repl.is_connected():
-                ble_repl.attach_print_tee(g)
-        except Exception:
-            pass
+    # 只要蓝牙这条链路是连着的，任务里的 print 就发一份到 BLE：
+    # 下载完程序不必插 USB 就能看见输出。以前这里还要求 /ble_dbg.txt 开关打开，
+    # 而「蓝牙下载」页并不会写那个开关，从下载页连上的用户就永远收不到输出。
+    try:
+        import ble_repl
+        if ble_repl.is_connected():
+            ble_repl.attach_print_tee(g)
+    except Exception:
+        pass
 
     if ABORT_OK:
         try:
