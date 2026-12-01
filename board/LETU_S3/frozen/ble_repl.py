@@ -183,6 +183,55 @@ def attach_print_tee(g):
     g["print"] = _p
 
 
+_tee_installed = False
+
+
+def install_print_tee():
+    """把内建 print 换成 USB + BLE 双写，重复调用安全。
+
+    这样菜单、任务脚本、驱动模块里的 print 都能出现在蓝牙串口里，
+    不只是在 run_task 里注入的那一份。
+    """
+    global _tee_installed, _debug
+    if _tee_installed:
+        return True
+    try:
+        import builtins
+    except Exception:
+        return False
+    orig = getattr(builtins, "print", None)
+    if orig is None:
+        return False
+
+    def _tee(*args, **kwargs):
+        try:
+            orig(*args, **kwargs)
+        except Exception:
+            pass
+        if _conn is None:
+            return
+        # 关掉本模块的调试打印，避免 _send 里再 print 造成递归
+        keep = _debug
+        _debug = False
+        try:
+            sep = kwargs.get("sep", None)
+            end = kwargs.get("end", None)
+            s = (" " if sep is None else sep).join([str(a) for a in args])
+            s += "\n" if end is None else end
+            send_text(s)
+        except Exception:
+            pass
+        finally:
+            _debug = keep
+
+    try:
+        builtins.print = _tee
+        _tee_installed = True
+        return True
+    except Exception:
+        return False
+
+
 def _irq(event, data):
     global _conn, _mtu, _rxbuf
     if event == _IRQ_CENTRAL_CONNECT:

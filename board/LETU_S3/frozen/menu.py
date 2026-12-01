@@ -957,7 +957,7 @@ def task_exists(n):
 
 def choose_task(n):
     set_cur_task(n)
-    return "PARENT:1"        # 跳回上一页，并把光标停在“运行任务”(第2项)上，方便直接按确定
+    return "PARENT:0"        # 跳回上一页，并把光标停在“运行任务”(第1项)上，方便直接按确定
 
 
 def clear_tasks():
@@ -1295,29 +1295,29 @@ def run():
 
     pages = {
         "prog": GridView([
-            ("选择任务", icon_list, _task_choose_page),
             ("运行任务", icon_play, run_task),
+            ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用"),
+        ], "程序应用", lambda: "BT " + _ble_state()),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
             ("光电", icon_light, None),
             ("马达", icon_play, None),
-        ], "内置测试"),
+        ], "内置测试", lambda: "BT " + _ble_state()),
         "data": GridView([
             ("陀螺仪", icon_info, gyro_page),
             ("循迹阈值", icon_data, None),
             ("速度KP", icon_data, None),
             ("速度KD", icon_data, None),
-        ], "修改数据"),
+        ], "修改数据", lambda: "BT " + _ble_state()),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
             ("语言", icon_list, None),
             ("重置磁盘", icon_data, reset_page),
             ("声音", icon_test, vol_page),
-        ], "系统设置"),
+        ], "系统设置", lambda: "BT " + _ble_state()),
     }
 
     def apply_sel(pg, tag):
@@ -1388,7 +1388,7 @@ def run():
     # 光标停在“选择任务”(第1项)，按一下确定就进去，不会误触“运行任务”。
     if BOOT_PAGE == "prog":
         try:
-            pages["prog"].sel = 0
+            pages["prog"].sel = 1
             interact(pages["prog"])
         except Exception:
             pass

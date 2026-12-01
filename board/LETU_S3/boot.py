@@ -121,6 +121,10 @@ try:
             import ble_repl
             ble_repl._debug = False
             ble_repl.start()
+            try:
+                ble_repl.install_print_tee()   # print 同时进蓝牙串口 serial_BT
+            except Exception:
+                pass
             _log("ble dbg on")
         except Exception as e:
             _log("ble dbg fail %r" % (e,))
