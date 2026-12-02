@@ -770,51 +770,31 @@ def _pick_program():
 
 
 def _start_main_bg():
-    """/main.py 丢后台线程跑，绝不重启 —— 一重启蓝牙就断，米思齐立刻没数据。
+    """上传完成后**不自动跑程序**，只做两件事：
 
-    程序里的 print 走全局 _tee（蓝牙下载/蓝牙调试打开时装的），
-    所以后台跑起来之后串口监视器能一直看到输出。
+    1. 如果米思齐写的是 /main.py，把它搬进任务槽 /task/tN.py，
+       这样菜单「程序应用 → 任务N」里能选到刚传的这版；
+    2. 置 _upload_done，让下载页退回四宫格。
+
+    程序什么时候跑由用户决定 —— 点「运行任务」才跑。任务运行里
+    menu.run_task() 会调 attach_print_tee，蓝牙连着就照样有输出。
+    之前是上传完直接在后台线程开跑，用户没点运行就看到电机转，
+    不符合预期。
     """
-    global _main_bg_on, _upload_done
-    if _main_bg_on:
-        # 程序已经在跑了（上一版传的程序还没停）。这次上传也必须给下载页
-        # "可以退了"的信号，否则页面会一直卡在"蓝牙下载模式"不回去。
-        _upload_done = True
-        return True
-    src, path = _pick_program()
-    if src is None:
-        _btlog("main: 没找到程序")
-        return False
-    _btlog("main: 运行 %s %dB tee=%s tx=%s" % (path, len(src), _tee_installed, _tx_handle))
-    g = {"__name__": "__main__"}
+    global _upload_done
     try:
-        g["print"] = make_tee_print()
+        import boot
+        msg = boot._install()
+        _btlog("install: %s" % msg)
+    except Exception as e:
+        _btlog("install fail %r" % (e,))
+    try:
+        src, path = _pick_program()
+        _btlog("upload done, program=%s" % path)
     except Exception:
         pass
-
-    def _w():
-        try:
-            exec(compile(src, "<main>", "exec"), g)
-        except Exception as e:
-            try:
-                sys.print_exception(e)
-            except Exception:
-                pass
-
-    try:
-        import _thread
-        try:
-            _thread.stack_size(12 * 1024)
-        except Exception:
-            pass
-        _thread.start_new_thread(_w, ())
-        _main_bg_on = True
-        _upload_done = True
-        return True
-    except Exception as e:
-        if _debug:
-            print("[ble] 起 main 线程失败:", e)
-        return False
+    _upload_done = True
+    return True
 
 
 def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_started=False):
