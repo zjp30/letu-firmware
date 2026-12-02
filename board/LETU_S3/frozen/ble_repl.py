@@ -777,6 +777,9 @@ def _start_main_bg():
     """
     global _main_bg_on, _upload_done
     if _main_bg_on:
+        # 程序已经在跑了（上一版传的程序还没停）。这次上传也必须给下载页
+        # "可以退了"的信号，否则页面会一直卡在"蓝牙下载模式"不回去。
+        _upload_done = True
         return True
     src, path = _pick_program()
     if src is None:
