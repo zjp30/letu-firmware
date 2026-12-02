@@ -29,7 +29,7 @@ _LONG_MS = 500
 _DEBOUNCE_MS = 25
 REPEAT_DELAY = 380     # 按住多久开始连发
 REPEAT_RATE = 130      # 连发间隔
-HOLD_ABORT_MS = 450    # 任务运行中长按 D46 多久 → 复位回菜单
+HOLD_ABORT_MS = 450    # 已停用：运行任务时长按 D46 中断任务那条不再使用
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
@@ -1166,10 +1166,18 @@ def run_task():
             KEYS.flush()
         return None
 
-    # 只等任务跑完，不在这里读 D46：按键归菜单独占，
-    # 任务想停就让它自己 return 或断电，不再抢这个脚。
+    # 任务跑在子线程，这里照常读 D46 —— 菜单此刻阻塞在本函数里，不会来抢这个脚。
+    # 但只读不动作：长按不再中断任务、也不再复位（HOLD_ABORT_MS 那条已删）。
+    # 读它的用处只有一个：任务结束时若键还按着，把这状态清掉，
+    # 免得松手那一刻被菜单当成一次"长按返回"。
+    okpin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
     while not st["done"]:
         time.sleep_ms(20)
+    try:
+        if okpin.value() == 0 and KEYS:
+            KEYS.flush()
+    except Exception:
+        pass
     _abort_off()
     if KEYS:
         KEYS.flush()
