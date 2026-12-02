@@ -117,7 +117,7 @@ def _adv_name():
         return "LETU-0000"
 
 
-def _start_adv():
+def _start_adv(retry=True):
     global _adv_ok, _name
     _name = _adv_name()
     adv = _adv_payload(_name)
@@ -138,6 +138,13 @@ def _start_adv():
         _btlog("adv(plain) OK " + _name)
         return True
     except Exception as e:
+        # pump() 是从菜单主循环每帧调进来的，这里绝不能长时间重试：
+        # 3 × (150+100)ms = 750ms，主线程就卡在蜂鸣器和屏幕刷新上。
+        # 只有启动流程（retry=True）才值得等，主循环里让下一帧再说。
+        if not retry:
+            _btlog("adv FAIL(no-retry) %r" % (e,))
+            _adv_ok = False
+            return False
         # 这条 -30 基本是上一次广播没彻底停掉导致的状态冲突，隔一会再试几次
         for _k in range(3):
             try:
@@ -438,7 +445,7 @@ def pump():
         pass
     ok = False
     try:
-        ok = _start_adv()
+        ok = _start_adv(retry=False)
     except Exception:
         ok = False
     if ok:
@@ -1060,6 +1067,16 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
         # 永远查不到 —— 所以点了断开、广播还一直在发。
         if b"#LETU-BYEBYE" in data:
             print("电脑点了断开，关闭蓝牙服务")
+            # 必须在这里也调一次 _bye_hit()：正常路径是写入中断先认出暗号，
+            # 但 gatts_read 失败、或暗号被拆在两个包里时中断认不到，
+            # 只有 run() 线程能拼齐。若只置 _serving 不置 _bye，
+            # 菜单的 pump() 就认为"只是电脑临时断开、该补广播"，
+            # 每帧都去 _start_adv()，失败重试一次就是 750ms 的阻塞，
+            # 主线程被反复拖住 —— 蜂鸣器断续、屏幕字画不全。
+            try:
+                _bye_hit()
+            except Exception:
+                pass
             _serving = False
             break
         if _debug:
