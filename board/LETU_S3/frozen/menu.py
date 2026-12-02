@@ -29,17 +29,20 @@ _LONG_MS = 500
 _DEBOUNCE_MS = 25
 REPEAT_DELAY = 380     # 按住多久开始连发
 REPEAT_RATE = 130      # 连发间隔
-HOLD_ABORT_MS = 450    # 已停用：运行任务时长按 D46 中断任务那条不再使用
+# 任务运行中长按 D46 中断任务的功能已按要求删除（2026-12-03）。
+# 常量保留只为兼容旧引用，不再参与任何判定。
+HOLD_ABORT_MS = 0
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
-# 固件级“长按中断”：新固件里 letu.abort(True) 会起一个 C 侧高优先级任务盯 D46，
-# 长按约 450ms 调 mp_sched_keyboard_interrupt()，正在跑的任务会当场抛 KeyboardInterrupt。
+# 固件级"长按中断"已删除：原实现是 letu.abort(True) 起一个 C 侧高优先级任务盯 D46，
+# 长按约 450ms 调 mp_sched_keyboard_interrupt()，正在跑的任务当场抛 KeyboardInterrupt。
+# 现在固定关闭，任务运行期间不再采样 D46，也不会被长按打断。
 try:
     import letu
 except Exception:
     letu = None
-ABORT_OK = (letu is not None) and hasattr(letu, "abort")
+ABORT_OK = False
 VER = "v2.2"          # 菜单版本（刷固件后可用串口日志确认跑的是哪一版）
 # boot.py 在“刚上传完程序”时会把它设成 "prog"，run() 就直接打开“程序应用”页
 BOOT_PAGE = None
@@ -622,15 +625,10 @@ def ble_download():
 
     def _show(linked):
         try:
-            oled.fill(0)
             if linked:
-                oled.ctext_c("已配对", 18)
-                oled.ctext_c(ble_repl._name or "LETU-xxxx", 40)
+                MsgPage(["蓝牙已配对", ble_repl._name or "LETU-xxxx", "下载完自动返回"]).draw(oled)
             else:
-                oled.ctext_c("蓝牙下载", 10)
-                oled.ctext_c("等电脑连接", 30)
-                oled.ctext_c(ble_repl._name or "LETU-xxxx", 50)
-            oled.show()
+                MsgPage(["蓝牙下载模式", "等电脑连接", ble_repl._name or "LETU-xxxx", "长按D46退出"]).draw(oled)
         except Exception:
             pass
 
@@ -687,13 +685,7 @@ def ble_download():
         except Exception:
             break
         time.sleep_ms(60)
-    # 下载页结束（上传完或用户退出）后不要退回一级菜单：
-    # 直接落到「程序应用」页，光标停在左上角「运行任务」，
-    # 用户按确认进去选任务就能跑，这才是上传完该在的位置。
-    # interact 是 run() 里的嵌套函数，模块级的 ble_download 够不到它。
-    # 直接调会 NameError 被 except 吞掉，于是永远退回一级菜单。
-    # 这里交还指令，由外层 interact 统一跳到「程序应用」并落光标。
-    return "GOTO:prog"
+    return None
 
 
 def sys_info():
@@ -1103,8 +1095,9 @@ def _abort_off():
 def run_task():
     """运行当前任务：黑屏 → 跑任务 → 结束/出错都回到程序应用菜单。
 
-    任务跑在子线程，主线程只等它结束，不读 D46 —— 按键全部归菜单，
-    "长按 D46 中断任务"这项已停用，避免和菜单的"长按返回"抢同一个脚。"""
+    任务运行期间不采样 D46，"长按中断"已删除：没有固件级 keyboard interrupt，
+    也没有"子线程 + 主线程盯 D46 复位"的兜底。任务里若写了死循环，
+    只能断电或按复位键退出。"""
     import sys
     n = cur_task()
     if not task_exists(n):
@@ -1121,64 +1114,22 @@ def run_task():
     # 只要蓝牙这条链路是连着的，任务里的 print 就发一份到 BLE：
     # 下载完程序不必插 USB 就能看见输出。以前这里还要求 /ble_dbg.txt 开关打开，
     # 而「蓝牙下载」页并不会写那个开关，从下载页连上的用户就永远收不到输出。
-    # 蓝牙这条链路只要还挂着，任务里的 print 就发一份到 BLE。
-    # 这里不再用 is_connected() 当门槛：NimBLE 在某些链路状态下 _conn 是空的，
-    # 但链路其实还能发（_send 里会用默认句柄补发），拿它当门槛会导致
-    # 明明连着却一个字都不往蓝牙写。发不出去时 send_text 自己会丢，不会报错。
     try:
         import ble_repl
-        ble_repl.ensure_tx()       # 发送句柄丢了就重新注册服务，否则 print 全被静默丢掉
-        ble_repl.attach_print_tee(g)
+        if ble_repl.is_connected():
+            ble_repl.attach_print_tee(g)
     except Exception:
         pass
 
-    # ---- 任务跑在子线程，主线程盯 D46 ----
-    # 以前靠固件级中断（letu.abort）在主线程 exec 里抛 KeyboardInterrupt。
-    # 这块固件的 letu.abort 实际没把中断打进 exec，任务照跑，于是
-    # “长按退出后串口还在打印”；它一直发又会把广播顶起来，连断开都关不干净。
-    # 统一改成子线程 + 监视：长按先试一次软中断，700ms 还不停就复位，
-    # 保证一定停得住。
-    import _thread as _th
-    st = {"done": False}
-    # 长按 D46 中断任务这项先停用：它和菜单的"长按返回"共用同一个脚，
-    # 而 letu.abort(True) 还会在 C 侧另起一个任务盯着这个脚 ——
-    # 结果是调菜单时长按被误判成中断任务。只保留菜单那一套判定。
-
-    def _worker():
-        try:
-            exec(src, g)
-        except Exception as _e:
-            try:
-                sys.print_exception(_e)
-            except Exception:
-                pass
-        st["done"] = True
-
+    # 任务运行期间不再采样 D46，也不再提供"长按中断"。
+    # 直接同步执行：任务正常结束或出错都回上一页（程序应用）；
+    # 任务里若写了死循环，靠断电或复位键退出，不再有按键打断这条路。
     try:
-        _th.start_new_thread(_worker, ())
-    except Exception:
-        try:
-            exec(src, g)
-        except Exception as _e:
-            sys.print_exception(_e)
+        exec(src, g)
+    except Exception as e:
+        sys.print_exception(e)
+    finally:
         _abort_off()
-        if KEYS:
-            KEYS.flush()
-        return None
-
-    # 任务跑在子线程，这里照常读 D46 —— 菜单此刻阻塞在本函数里，不会来抢这个脚。
-    # 但只读不动作：长按不再中断任务、也不再复位（HOLD_ABORT_MS 那条已删）。
-    # 读它的用处只有一个：任务结束时若键还按着，把这状态清掉，
-    # 免得松手那一刻被菜单当成一次"长按返回"。
-    okpin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-    while not st["done"]:
-        time.sleep_ms(20)
-    try:
-        if okpin.value() == 0 and KEYS:
-            KEYS.flush()
-    except Exception:
-        pass
-    _abort_off()
     if KEYS:
         KEYS.flush()
     return None              # None → 外层自动重画上一页（程序应用）
@@ -1460,16 +1411,6 @@ def run():
                 if not cb:
                     continue
                 r = cb()
-                if isinstance(r, str) and r.startswith("GOTO:"):
-                    _dst = r[5:]
-                    if _dst in pages:
-                        try:
-                            pages[_dst].sel = 0
-                        except Exception:
-                            pass
-                        interact(pages[_dst])
-                    pg.draw(oled)
-                    continue
                 if isinstance(r, str) and r.startswith("PARENT"):
                     return r                 # 冒泡给上一层，由它设光标
                 if r is None:
