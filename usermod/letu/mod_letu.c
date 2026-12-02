@@ -1186,7 +1186,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_beep_obj, 0, 3, letu_beep);
    注意 GPIO0 同时是 strapping 脚：上电瞬间按住会进下载模式，这是既有行为；
    运行期读电平没有副作用。 */
 #define ABORT_PIN       0
-#define ABORT_HOLD_MS   800     /* 800ms 才认，避免短按误触 */
+#define ABORT_HOLD_MS   600     /* 600ms 才认，避免短按误触 */
 
 static volatile bool s_abort_on = false;
 static bool s_abort_task_ready = false;
