@@ -54,7 +54,8 @@ _adv_ok = False
 _serving = False
 _disc_ms = 0           # 收到 DISCONNECT 的时刻；宽限期内重连就当没断
 _ever_rx = False       # 本次服务期间是否真收到过电脑写入
-_debug = False         # 关掉逐包日志：每收一包都往 USB 打印会拖慢蓝牙上传
+_debug = False
+_try_ts = 0         # 关掉逐包日志：每收一包都往 USB 打印会拖慢蓝牙上传
 _VER = "ble_repl v4（v4 = 长按 D46 可退出下载模式）"   # 打印在终端，方便确认板子里跑的是哪一版
 
 _BTLOG = "/btlog.txt"
@@ -165,27 +166,40 @@ def _send(data):
     “连着但一个字都收不到”。这里在 _conn 为空时按单连接默认句柄 1
     试发一次，发成功就说明链路真的在，立刻把 _conn 记住。
     """
-    global _conn, _adv_ok, _adv_ts
-    if not _serving:
-        # 服务已经停了（用户点了断开），一个字节都不许再发，也不许再补广播
-        return
+    global _conn, _adv_ok, _adv_ts, _try_ts
     if _tx_handle is None or _ble is None:
         _btlog("tx skip handle=%s ble=%s" % (_tx_handle, _ble is not None))
         if _debug:
             print("[tx] 跳过：tx=%s" % (_tx_handle,))
         return
-    h = _conn if _conn is not None else 1
+    # 没连上时按句柄 1 试发是必要的（米思齐连上后先等 ">>>" 才发东西，
+    # 不试发就永远拿不到 _conn）。但每条 print 都试一次、失败还重试 3 次
+    # 各 sleep 40ms，等于每次 print 白等 120ms —— USB 打印比蓝牙还慢就是这么来的。
+    # 所以试发按 1 秒节流：首包照发，其余间隔内直接跳过。
+    if _conn is None:
+        _now = time.ticks_ms()
+        if time.ticks_diff(_now, _try_ts) < 1000:
+            return False          # 没发出去，调用方要留着数据
+        _try_ts = _now
+    # 句柄不能写死成 1。这块 NimBLE 在 peripheral 下分配的单连接句柄实测是
+    # 0/1/2 都可能，而 CONNECT 事件又经常漏报，_conn 就一直空着。拿错句柄
+    # gatts_notify 必然抛异常，于是每包都 tx giveup，数据在 _tx_pend 里打转，
+    # 表现就是"上传完、连着、但串口一个字都没有"。
+    if _conn is not None:
+        cands = (_conn, _conn, _conn)    # 已拿到句柄：同句柄重试 3 次，扛 ENOMEM
+    else:
+        cands = (1, 0, 2)                # 还不知道句柄：扫一遍，通了立刻记住
     n = _mtu
     for i in range(0, len(data), n):
         part = data[i:i + n]
         ok = False
-        for attempt in range(3):
+        for _h in cands:
             try:
-                _ble.gatts_notify(h, _tx_handle, part)
+                _ble.gatts_notify(_h, _tx_handle, part)
                 ok = True
                 if _conn is None:
-                    _conn = h
-                    _btlog("tx first OK h=%d mtu=%d" % (h, n))
+                    _conn = _h
+                    _btlog("tx first OK h=%d mtu=%d" % (_h, n))
                 break
             except Exception as e:
                 # OSError(12)=ENOMEM：协议栈的发送缓冲被写满了。
@@ -193,8 +207,8 @@ def _send(data):
                 # 必然满；以前一报错就 break，长输出只能发出去开头一点点，
                 # 表现就是"连上了但串口里几乎没东西"。
                 if _conn is not None:
-                    _btlog("tx busy @%d try%d %r" % (i, attempt, e))
-                time.sleep_ms(40)
+                    _btlog("tx busy @%d h%d %r" % (i, _h, e))
+                    time.sleep_ms(40)
         if not ok:
             _btlog("tx giveup @%d total=%d" % (i, len(data)))
             # 任务在跑，菜单不刷新，没人调 pump；而且 _conn 早就是 None，
@@ -206,7 +220,10 @@ def _send(data):
                     _start_adv()
             except Exception:
                 pass
-            break
+            # 告诉 _flush_tx 这批没发出去，由它回填 _tx_pend 等下一轮重发。
+            # 以前只 break、返回 None，而 _flush_tx 只在拿到 False 时才回填，
+            # 于是没发出去的那批数据就直接蒸发了。
+            return False
         # 只有一次要发多包时才让步。上传脚本时板子每收一块只回 3 个字节，
         # 单包也硬等 6ms 的话，两千多块累计就是十几秒 —— 这就是
         # "加了限流之后上传反而变慢" 的原因。
@@ -269,7 +286,9 @@ def _flush_tx():
             _btlog("flush#%d %dB conn=%s" % (_flush_n, len(buf), _conn))
     except Exception:
         pass
-    _send(buf)
+    if _send(buf) is False:
+        # 节流跳过：数据还没发出去，放回缓冲等下一轮，别凭空蒸发
+        _tx_pend.extend(buf)
 
 
 def send_text(s):
@@ -567,7 +586,8 @@ def start(name_prefix=None):
         print("GATT 注册失败:", e)
         return False
     ok = _start_adv()
-    print("BLE 设备名:", _name, "| 广播:", ok, "| 句柄 tx=%s rx=%s" % (_tx_handle, _rx_handle))
+    if _debug:
+        print("BLE 设备名:", _name, "| 广播:", ok, "| 句柄 tx=%s rx=%s" % (_tx_handle, _rx_handle))
     return ok
 
 
@@ -685,6 +705,15 @@ def ensure_tx():
     global _tx_handle, _rx_handle
     if _tx_handle is not None and _ble is not None:
         return True
+    # 判据用 _ble 而不是 _svc_on：
+    # _ble 为空 = 这次上电从没开过蓝牙，绝不能在这里把协议栈拉起来，否则
+    #   没点「蓝牙下载」也会冒出一台 LETU-xxxx。冷启动必定走这里。
+    # _ble 非空 = 用户这次上电确实开过蓝牙。服务线程可能已经收掉了
+    #   （上传完米思齐会断开重连，那条路径会把 _serving/_svc_on 清零并停广播），
+    #   这时必须恢复，否则跑任务时 print 全被静默丢掉。
+    # _svc_on 是易变的瞬时状态，拿它当判据会导致"上传完就跑任务 -> 没数据"。
+    if _ble is None:
+        return False
     _btlog("ensure_tx: handle=%s ble=%s -> 重新 start()" % (_tx_handle, _ble is not None))
     try:
         start()
