@@ -1101,11 +1101,10 @@ def _abort_off():
 
 
 def run_task():
-    """运行当前任务：黑屏 → 跑任务 → 结束/出错/长按 D46 中断 都回到程序应用菜单。
+    """运行当前任务：黑屏 → 跑任务 → 结束/出错都回到程序应用菜单。
 
-    有固件级中断（letu.abort，C 侧 FreeRTOS 高优先级任务调 mp_sched_keyboard_interrupt）时，
-    任务直接在本地线程跑，长按约 450ms 抛 KeyboardInterrupt，干净退出、不重启；
-    老固件没有 letu.abort，就退回：任务子线程 + 主线程盯着 D46，长按复位兜底。"""
+    任务跑在子线程，主线程只等它结束，不读 D46 —— 按键全部归菜单，
+    "长按 D46 中断任务"这项已停用，避免和菜单的"长按返回"抢同一个脚。"""
     import sys
     n = cur_task()
     if not task_exists(n):
@@ -1141,11 +1140,9 @@ def run_task():
     # 保证一定停得住。
     import _thread as _th
     st = {"done": False}
-    if ABORT_OK:
-        try:
-            letu.abort(True)
-        except Exception:
-            pass
+    # 长按 D46 中断任务这项先停用：它和菜单的"长按返回"共用同一个脚，
+    # 而 letu.abort(True) 还会在 C 侧另起一个任务盯着这个脚 ——
+    # 结果是调菜单时长按被误判成中断任务。只保留菜单那一套判定。
 
     def _worker():
         try:
@@ -1169,33 +1166,9 @@ def run_task():
             KEYS.flush()
         return None
 
-    okpin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-    held = None
+    # 只等任务跑完，不在这里读 D46：按键归菜单独占，
+    # 任务想停就让它自己 return 或断电，不再抢这个脚。
     while not st["done"]:
-        if okpin.value() == 0:
-            if held is None:
-                held = time.ticks_ms()
-            elif time.ticks_diff(time.ticks_ms(), held) > HOLD_ABORT_MS:
-                if KEYS:
-                    KEYS.flush()
-                try:
-                    beep("back")        # 长按退出程序的提示音（所有任务通用）
-                except Exception:
-                    pass
-                if ABORT_OK:
-                    try:
-                        letu.abort(True)
-                    except Exception:
-                        pass
-                t0 = time.ticks_ms()
-                while not st["done"] and time.ticks_diff(time.ticks_ms(), t0) < 700:
-                    time.sleep_ms(20)
-                if not st["done"]:
-                    beep_off()
-                    machine.reset()
-                break
-        else:
-            held = None
         time.sleep_ms(20)
     _abort_off()
     if KEYS:
