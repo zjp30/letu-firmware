@@ -117,7 +117,10 @@ try:
         os.remove("/ble_next.txt")
     except OSError:
         pass
-    if _resume or installed:
+    # 只有“刚用蓝牙传完程序、板子软复位”的那一次才自动开服务（/ble_next.txt 用完即删）。
+    # 不要再带 installed 条件：USB 上传也会把 installed 置真，结果每次开机都自动进
+    # 蓝牙下载模式，还多印两行“BLE 下载模式已开 / 脚本版本”，纯属噪音。
+    if _resume:
         try:
             import ble_repl
             ble_repl.start_service()
