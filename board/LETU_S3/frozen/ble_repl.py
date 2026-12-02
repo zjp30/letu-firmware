@@ -54,8 +54,7 @@ _adv_ok = False
 _serving = False
 _disc_ms = 0           # 收到 DISCONNECT 的时刻；宽限期内重连就当没断
 _ever_rx = False       # 本次服务期间是否真收到过电脑写入
-_debug = False
-_try_ts = 0         # 关掉逐包日志：每收一包都往 USB 打印会拖慢蓝牙上传
+_debug = False         # 关掉逐包日志：每收一包都往 USB 打印会拖慢蓝牙上传
 _VER = "ble_repl v4（v4 = 长按 D46 可退出下载模式）"   # 打印在终端，方便确认板子里跑的是哪一版
 
 _BTLOG = "/btlog.txt"
@@ -64,7 +63,7 @@ _BTLOG = "/btlog.txt"
 def _btlog(msg):
     """诊断日志开关。默认关掉：每写一条都要动 flash，上传时来回写会明显拖慢。
     要排故障时把下面 return 那行注释掉，就会记到 /btlog.txt。"""
-    # return  # 临时打开排障
+    return
     try:
         import os
         with open(_BTLOG, "a") as f:
@@ -97,27 +96,11 @@ def _resp_payload():
 
 
 def _adv_name():
-    # 广播名带 MAC 后两字节，和 1201c 一致：LETU-639E，多块板同场也能分清。
-    # 这块固件的 config("mac") 返回 (addr_type, b"\xb0\xa6...")，要取第二个。
-    try:
-        r = _ble.config("mac")
-    except Exception:
-        try:
-            _b = bluetooth.BLE()
-            _b.active(True)
-            time.sleep_ms(300)
-            r = _b.config("mac")
-        except Exception:
-            return "LETU-0000"
-    try:
-        if isinstance(r, tuple):
-            r = r[1]
-        return "LETU-%02X%02X" % (r[4], r[5])
-    except Exception:
-        return "LETU-0000"
+    # 统一广播名：米思齐里看到的就是 LetuRobot_BLE
+    return "LetuRobot_BLE"
 
 
-def _start_adv(retry=True):
+def _start_adv():
     global _adv_ok, _name
     _name = _adv_name()
     adv = _adv_payload(_name)
@@ -138,25 +121,6 @@ def _start_adv(retry=True):
         _btlog("adv(plain) OK " + _name)
         return True
     except Exception as e:
-        # pump() 是从菜单主循环每帧调进来的，这里绝不能长时间重试：
-        # 3 × (150+100)ms = 750ms，主线程就卡在蜂鸣器和屏幕刷新上。
-        # 只有启动流程（retry=True）才值得等，主循环里让下一帧再说。
-        if not retry:
-            _btlog("adv FAIL(no-retry) %r" % (e,))
-            _adv_ok = False
-            return False
-        # 这条 -30 基本是上一次广播没彻底停掉导致的状态冲突，隔一会再试几次
-        for _k in range(3):
-            try:
-                time.sleep_ms(150)
-                _ble.gap_advertise(None)
-                time.sleep_ms(100)
-                _ble.gap_advertise(200000, adv_data=adv, connectable=True)
-                _adv_ok = True
-                _btlog("adv retry OK %d" % _k)
-                return True
-            except Exception:
-                pass
         print("广播失败:", e)
         _btlog("adv FAIL %r" % (e,))
         _adv_ok = False
@@ -173,40 +137,23 @@ def _send(data):
     “连着但一个字都收不到”。这里在 _conn 为空时按单连接默认句柄 1
     试发一次，发成功就说明链路真的在，立刻把 _conn 记住。
     """
-    global _conn, _adv_ok, _adv_ts, _try_ts
+    global _conn
     if _tx_handle is None or _ble is None:
-        _btlog("tx skip handle=%s ble=%s" % (_tx_handle, _ble is not None))
         if _debug:
             print("[tx] 跳过：tx=%s" % (_tx_handle,))
-        return 0
-    # 没连上时按句柄 1 试发是必要的（米思齐连上后先等 ">>>" 才发东西，
-    # 不试发就永远拿不到 _conn）。但每条 print 都试一次、失败还重试 3 次
-    # 各 sleep 40ms，等于每次 print 白等 120ms —— USB 打印比蓝牙还慢就是这么来的。
-    # 所以试发按 1 秒节流：首包照发，其余间隔内直接跳过。
-    if _conn is None:
-        _now = time.ticks_ms()
-        if time.ticks_diff(_now, _try_ts) < 1000:
-            return 0          # 一个字节都没发，调用方要留着数据
-        _try_ts = _now
-    # 句柄不能写死成 1。这块 NimBLE 在 peripheral 下分配的单连接句柄实测是
-    # 0/1/2 都可能，而 CONNECT 事件又经常漏报，_conn 就一直空着。拿错句柄
-    # gatts_notify 必然抛异常，于是每包都 tx giveup，数据在 _tx_pend 里打转，
-    # 表现就是"上传完、连着、但串口一个字都没有"。
-    if _conn is not None:
-        cands = (_conn, _conn, _conn)    # 已拿到句柄：同句柄重试 3 次，扛 ENOMEM
-    else:
-        cands = (1, 0, 2)                # 还不知道句柄：扫一遍，通了立刻记住
+        return
+    h = _conn if _conn is not None else 1
     n = _mtu
     for i in range(0, len(data), n):
         part = data[i:i + n]
         ok = False
-        for _h in cands:
+        for attempt in range(3):
             try:
-                _ble.gatts_notify(_h, _tx_handle, part)
+                _ble.gatts_notify(h, _tx_handle, part)
                 ok = True
                 if _conn is None:
-                    _conn = _h
-                    _btlog("tx first OK h=%d mtu=%d" % (_h, n))
+                    _conn = h
+                    _btlog("tx first OK h=%d mtu=%d" % (h, n))
                 break
             except Exception as e:
                 # OSError(12)=ENOMEM：协议栈的发送缓冲被写满了。
@@ -214,24 +161,10 @@ def _send(data):
                 # 必然满；以前一报错就 break，长输出只能发出去开头一点点，
                 # 表现就是"连上了但串口里几乎没东西"。
                 if _conn is not None:
-                    _btlog("tx busy @%d h%d %r" % (i, _h, e))
-                    time.sleep_ms(40)
+                    _btlog("tx busy @%d try%d %r" % (i, attempt, e))
+                time.sleep_ms(40)
         if not ok:
-            _btlog("tx giveup @%d total=%d" % (i, len(data)))
-            # 任务在跑，菜单不刷新，没人调 pump；而且 _conn 早就是 None，
-            # 断开中断第一句就 return，_need_adv 根本没被设上。所以这里不看
-            # 任何标志，直接按节流强制重开广播，否则永远是“不广播也不连接”。
-            try:
-                if not _adv_ok and time.ticks_diff(time.ticks_ms(), _adv_ts) > 1500:
-                    _adv_ts = time.ticks_ms()
-                    _start_adv()
-            except Exception:
-                pass
-            # 返回已经发出去的字节数（就是这个 i），不是笼统的 False。
-            # 以前一律返回 False，_flush_tx 就把整批从第一个字节重新塞回缓冲，
-            # 下一轮又从头再发一遍前几包 —— 蓝牙串口里看到的就是同一段数据
-            # 反复出现，像是程序在死循环里一直打印。
-            return i
+            break
         # 只有一次要发多包时才让步。上传脚本时板子每收一块只回 3 个字节，
         # 单包也硬等 6ms 的话，两千多块累计就是十几秒 —— 这就是
         # "加了限流之后上传反而变慢" 的原因。
@@ -239,7 +172,6 @@ def _send(data):
             time.sleep_ms(6)
     if _debug:
         print("[tx] 通知 %d 字节 mtu=%d" % (len(data), n))
-    return len(data)
 
 
 _RESUME_FILE = "/ble_next.txt"
@@ -295,13 +227,7 @@ def _flush_tx():
             _btlog("flush#%d %dB conn=%s" % (_flush_n, len(buf), _conn))
     except Exception:
         pass
-    sent = _send(buf)
-    if not isinstance(sent, int):
-        sent = 0
-    if sent < len(buf):
-        # 只把没发出去的那一截放回缓冲。以前是不管发到哪一律整批回填，
-        # 于是已经成功的前几包下一轮又从头重发，蓝牙侧看到同一批数据反复出现。
-        _tx_pend.extend(buf[sent:])
+    _send(buf)
 
 
 def send_text(s):
@@ -420,19 +346,9 @@ def pump():
     1. gap_advertise 在 IRQ 上下文里调不动，得挪到主循环；
     2. 断开瞬间重开广播，NimBLE 会返回成功但实际没发出去（扫描扫不到），
        所以断开后先等 _ADV_DELAY_MS 让链路资源释放再重开。
-
-    加了 _bye 判据：用户点过「断开」以后，菜单每帧都会调 pump() 刷标题栏，
-    要是不挡住，广播会被它一帧一帧地重新开回来 —— 界面明明退出了，
-    手机还能搜到 LETU-xxxx。_bye 只在下次进蓝牙下载页（start_service）时清。
     """
     global _need_adv, _adv_ok, _adv_ts
-    if _bye:
-        return
     if not _need_adv:
-        return
-    if _conn is not None:
-        # 已经连着就别动广播：gap_advertise(None) 会把现有链路踢断
-        _need_adv = False
         return
     if _ble is None:
         _need_adv = False
@@ -445,7 +361,7 @@ def pump():
         pass
     ok = False
     try:
-        ok = _start_adv(retry=False)
+        ok = _start_adv()
     except Exception:
         ok = False
     if ok:
@@ -481,8 +397,7 @@ def _adv_now(_arg=None):
 
 
 def _irq(event, data):
-    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving, _disc_ms, _ever_rx, _adv_ok
-    global _svc_on
+    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving, _disc_ms, _ever_rx
     try:
         if len(_evs) < 40:
             _evs.append((event, data[0] if data else -1))
@@ -507,14 +422,8 @@ def _irq(event, data):
             print("BLE 探测连接断开，继续等待")
             return
         _disc_ms = time.ticks_ms()
-        # 断开后广播就真的没了，必须把状态标成未广播，否则 start() 看到
-        # _adv_ok 还是 True 会直接早退，以为还在广播 —— 实际一个包都不发。
-        _adv_ok = False
-        _adv_ts = time.ticks_ms()
-        # 必须重新开广播：上传完米思齐会关掉 GATT，如果这里不补广播，
-        # 板子既不广播也连不上，网页那边却还显示"已连接"，点串口当然没反应。
-        _need_adv = True
-        print("BLE 已断开，重新广播")
+        _need_adv = False
+        print("BLE 已断开")
     elif event == _IRQ_MTU_EXCHANGED:
         # 这块固件在 peripheral 角色下不上报 _IRQ_CENTRAL_CONNECT(1)，
         # 只有 MTU(21)/断开(2)/连接参数更新(27)。_conn 以前只靠 CONNECT 赋值，
@@ -553,10 +462,6 @@ def _irq(event, data):
                 # bytearray 不支持切片删除，溢出就整块丢掉重来
                 _rxbuf = bytearray()
             _rxbuf.extend(chunk)
-            # 用户点「断开」的暗号：在这条写入中断里就地认，不等服务线程。
-            # 见 _bye_hit() 的说明 —— run() 卡住时缓冲没人读，页面就退不出去。
-            if b"#LETU-BYEBYE" in chunk:
-                _bye_hit()
             if _debug:
                 print("[rx irq] handle=%s %dB" % (data[1], len(chunk)))
         elif _debug:
@@ -566,11 +471,7 @@ def _irq(event, data):
 def start(name_prefix=None):
     """只做初始化和广播，不阻塞。"""
     global _ble, _tx_handle, _rx_handle
-    # 必须连 _tx_handle 一起判：_bye_hit() 收到「断开」暗号时会把句柄清成 None
-    # （否则用户程序的 print 会一直卡在 gatts_notify 重试上），可 _adv_ok 不一定
-    # 已经落下。只看 _adv_ok 就早退，服务根本没重新注册，句柄永远是 None ——
-    # 表现就是退回蓝牙页以后一个字都收不到。
-    if _ble is not None and _adv_ok and _tx_handle is not None:
+    if _ble is not None and _adv_ok:
         return True
     if _ble is None:
         # 第一次上电：建协议栈，必须等够 2 秒广播才真的出包
@@ -614,49 +515,11 @@ def start(name_prefix=None):
         print("GATT 注册失败:", e)
         return False
     ok = _start_adv()
-    if _debug:
-        print("BLE 设备名:", _name, "| 广播:", ok, "| 句柄 tx=%s rx=%s" % (_tx_handle, _rx_handle))
+    print("BLE 设备名:", _name, "| 广播:", ok, "| 句柄 tx=%s rx=%s" % (_tx_handle, _rx_handle))
     return ok
 
 
 _svc_on = False
-_bye = False        # 收到用户点「断开」的暗号：由写入中断直接置位，不等服务线程
-
-
-def _bye_hit():
-    """在中断里就地认暗号，不等 run() 线程来读缓冲。
-
-    以前 #LETU-BYEBYE 只是攒进 _rxbuf，靠 run() 的轮询循环搬出来才判。
-    可 run() 做长跑打印时会卡在 gatts_notify 的重试里不出来，暗号躺在缓冲里
-    永远没人看，_svc_on 就一直是 True —— 页面一直挂在「蓝牙下载」退不出去。
-
-    暗号是 GATT 写进来的，写入中断必然先看到它，所以在这里当场把 _svc_on
-    落下，页面下一轮 60ms 就能退出，与 run() 是否卡死无关。
-
-    关键是顺手把 _tx_handle 清掉：用户程序还在后台跑、还在 print，只要句柄
-    还在，每次 print 都会走 _flush_tx -> _send -> gatts_notify。对端已经走了，
-    每个数据包要试 3 个句柄、每个失败后 sleep 40ms，一次就是 120ms 的阻塞，
-    主线程被反复拖住 —— 表现就是蜂鸣器变卡、按键和「运行任务」像死了一样。
-    清成 None 之后 send_text 第一行就 return，一个字节都不会再碰协议栈。
-
-    这里只做纯 Python 赋值，不调任何 bluetooth API：中断上下文里 gap_* 调不动，
-    而且从别的线程去碰协议栈正是刚才那次卡死的原因。
-    """
-    global _bye, _serving, _svc_on, _tx_handle, _tx_pend, _rxbuf, _adv_ok, _need_adv
-    _bye = True
-    _serving = False
-    _svc_on = False
-    _tx_handle = None
-    _tx_pend = bytearray()
-    _rxbuf = bytearray()
-    # 句柄清了，广播状态就不能还留着 True：start() 早退要看 _adv_ok，
-    # 不清它就等于告诉下一次"服务好着呢"，结果重进蓝牙页不重注册服务，
-    # 句柄一直是 None，蓝牙一个字都不出。
-    _adv_ok = False
-    # 断开中断随后会把 _need_adv 置 True（那一刻 _conn 还在），留着它
-    # 菜单的 pump() 下一帧就去补广播了。pump() 里另有 _bye 闸，这里再清一遍
-    # 是为了不依赖调用顺序。
-    _need_adv = False
 
 
 def start_service(idle_limit_ms=0):
@@ -667,10 +530,9 @@ def start_service(idle_limit_ms=0):
     米思齐连上后先在串口上找 ">>>"，板子一声不吭，于是表现为
     “连着但一个字节都收不到”。这里补上真正的服务线程。
     """
-    global _svc_on, _serving, _bye
+    global _svc_on, _serving
     if _svc_on:
         return True
-    _bye = False        # 上一次会话的"断开"标记不能带进来，否则刚进页面就退
     if not start():
         return False
     # _serving 和 _svc_on 都要在起线程之前置好：线程一跑起来就检查 _serving，
@@ -715,11 +577,10 @@ def start_service(idle_limit_ms=0):
 
 def stop():
     global _ble, _conn, _adv_ok, _serving, _disc_ms, _ever_rx
-    global _svc_on, _tx_handle, _rx_handle, _mtu, _need_adv, _bye
+    global _svc_on, _tx_handle, _rx_handle, _mtu
     _serving = False
     _disc_ms = 0
     _ever_rx = False
-    _need_adv_off = True
     # 这几项必须一起清：只清 _ble 不清 _svc_on，下次 start_service() 会
     # 立刻 return True 假成功 —— 页面显示“已开启”但一点广播都不发，
     # 表现就是“串口又没数据”。句柄不清，重新注册服务后也可能用旧句柄发。
@@ -728,17 +589,12 @@ def stop():
     _rx_handle = None
     _mtu = 20
     b = _ble
-    _t0 = time.ticks_ms()
     try:
         if b:
-            # 只在"确实还在广播"时才停：_bye_hit() 里已经把 _adv_ok 置 False，
-            # 走正常断开路径时这里基本是空转。gap_advertise 每次都是同步的
-            # 协议栈调用、BLE 线程一直持着 GIL，主线程（蜂鸣器/按键/屏幕）只能干等。
-            if _adv_ok:
-                try:
-                    b.gap_advertise(None)
-                except Exception:
-                    pass
+            try:
+                b.gap_advertise(None)
+            except Exception:
+                pass
             # 电脑侧点了「断开」，但 NimBLE 有时还认为连着。这时 active(False)
             # 会报 "connection(s) still up" 直接失败，广播就停不下来。
             # 先主动把这条连接踢掉，再关协议栈。
@@ -746,71 +602,25 @@ def stop():
                 c = _conn
                 if c is not None:
                     b.gap_disconnect(c)
+                    time.sleep_ms(120)
             except Exception:
                 pass
             # 不再 active(False)：关栈之后重新开，在这块固件上第二次经常
             # 起不来（搜不到设备 / 连上没服务）。停广播 + 踢掉连接已经
             # 满足"关闭"语义——扫不到、也连不上，但栈还在，下次秒开。
-            if _adv_ok:
-                # NimBLE 有时第一次 gap_advertise(None) 返回成功但实际还在发包，
-                # 所以要补刀；但补的次数越少越好，每次都是持 GIL 的同步调用。
-                time.sleep_ms(20)
-                for _i in range(2):
-                    try:
-                        b.gap_advertise(None)
-                    except Exception:
-                        pass
-                    time.sleep_ms(10)
+            # 连停三次再确认：NimBLE 有时候第一次 gap_advertise(None)
+            # 返回成功但实际还在发包，隔一会儿补一刀才真停。
+            for _i in range(3):
+                try:
+                    b.gap_advertise(None)
+                except Exception:
+                    pass
+                time.sleep_ms(80)
     finally:
-        # 只在真的拖了时间时吱一声，正常断开（广播已停）应该几乎不打印。
-        try:
-            _dt = time.ticks_diff(time.ticks_ms(), _t0)
-            if _dt > 30:
-                print("[stop] 收摊用了 %dms" % _dt)
-        except Exception:
-            pass
         # 不清 _ble：协议栈留着待命，下次 start() 只需重新注册服务 + 广播，
         # 几十毫秒就绪。关掉再建一次的话，第二次经常起不来看起来就是"连不上"。
         _conn = None
         _adv_ok = False
-        # _need_adv 必须在这里清掉：上面 gap_disconnect 会触发一次断开中断，
-        # 那一刻 _conn 还是老的，中断里会把 _need_adv 置 True。留着它，菜单
-        # 主循环的 pump() 下一帧就把广播又开回来了 —— 用户点了「断开」，
-        # 界面退了，可手机/电脑还能搜到 LETU-xxxx，等于没关。
-        _need_adv = False
-
-
-def ensure_tx():
-    """确保发送句柄在。句柄丢了（服务被重建/重启过）时重新注册一次服务。
-
-    任务跑起来如果 _tx_handle 是 None，send_text 会一路静默丢弃，
-    表现就是 USB 有输出、蓝牙一个字没有。
-    """
-    global _tx_handle, _rx_handle
-    if _tx_handle is not None and _ble is not None:
-        return True
-    # 用户点过「断开」就别再自己拉起来。run_task() 一进来就调本函数，
-    # 不加这道闸，断开后点「运行任务」会把服务和广播又注册一遍，句柄回到有值，
-    # 用户程序的 print 重新走 gatts_notify —— 对端早走了，每个包重试 3 次、
-    # 每次 sleep 40ms，蜂鸣器和按键全被拖住，看着就是"卡死"。
-    if _bye:
-        return False
-    # 判据用 _ble 而不是 _svc_on：
-    # _ble 为空 = 这次上电从没开过蓝牙，绝不能在这里把协议栈拉起来，否则
-    #   没点「蓝牙下载」也会冒出一台 LETU-xxxx。冷启动必定走这里。
-    # _ble 非空 = 用户这次上电确实开过蓝牙。服务线程可能已经收掉了
-    #   （上传完米思齐会断开重连，那条路径会把 _serving/_svc_on 清零并停广播），
-    #   这时必须恢复，否则跑任务时 print 全被静默丢掉。
-    # _svc_on 是易变的瞬时状态，拿它当判据会导致"上传完就跑任务 -> 没数据"。
-    if _ble is None:
-        return False
-    _btlog("ensure_tx: handle=%s ble=%s -> 重新 start()" % (_tx_handle, _ble is not None))
-    try:
-        start()
-    except Exception as e:
-        _btlog("ensure_tx start fail %r" % (e,))
-        return False
-    return _tx_handle is not None
 
 
 def is_connected():
@@ -931,32 +741,72 @@ def _pick_program():
         return None, None
 
 
-def _start_main_bg():
-    """上传完成后**不自动跑程序**，只做两件事：
+def _mark_current(path):
+    """把刚拿到的程序标成"当前任务"，让菜单「运行任务」直接跑它。
 
-    1. 如果米思齐写的是 /main.py，把它搬进任务槽 /task/tN.py，
-       这样菜单「程序应用 → 任务N」里能选到刚传的这版；
-    2. 置 _upload_done，让下载页退回四宫格。
-
-    程序什么时候跑由用户决定 —— 点「运行任务」才跑。任务运行里
-    menu.run_task() 会调 attach_print_tee，蓝牙连着就照样有输出。
-    之前是上传完直接在后台线程开跑，用户没点运行就看到电机转，
-    不符合预期。
+    USB 上传是"复位 → boot.py 的 _install() 装槽位并写 /cur_task.txt"，
+    蓝牙上传不走那条路：米思齐直接写 /task/tN.py，然后 Ctrl-D 让它跑。
+    少了这一笔，四宫格光标虽停在「运行任务」，run_task() 读到的还是上一次的
+    cur_task，一按确定就跑到旧槽位去了。
     """
-    global _upload_done
     try:
-        import boot
-        msg = boot._install()
-        _btlog("install: %s" % msg)
-    except Exception as e:
-        _btlog("install fail %r" % (e,))
-    try:
-        src, path = _pick_program()
-        _btlog("upload done, program=%s" % path)
+        if not path or not path.startswith("/task/t") or not path.endswith(".py"):
+            return
+        n = int(path[7:-3])
+        if n < 1 or n > 12:
+            return
+        f = open("/cur_task.txt", "w")
+        f.write(str(n))
+        f.close()
+        _btlog("cur_task -> %d" % n)
     except Exception:
         pass
-    _upload_done = True
-    return True
+
+
+def _start_main_bg():
+    """/main.py 丢后台线程跑，绝不重启 —— 一重启蓝牙就断，米思齐立刻没数据。
+
+    程序里的 print 走全局 _tee（蓝牙下载/蓝牙调试打开时装的），
+    所以后台跑起来之后串口监视器能一直看到输出。
+    """
+    global _main_bg_on, _upload_done
+    if _main_bg_on:
+        return True
+    src, path = _pick_program()
+    if src is None:
+        _btlog("main: 没找到程序")
+        return False
+    _btlog("main: 运行 %s %dB tee=%s tx=%s" % (path, len(src), _tee_installed, _tx_handle))
+    _mark_current(path)
+    g = {"__name__": "__main__"}
+    try:
+        g["print"] = make_tee_print()
+    except Exception:
+        pass
+
+    def _w():
+        try:
+            exec(compile(src, "<main>", "exec"), g)
+        except Exception as e:
+            try:
+                sys.print_exception(e)
+            except Exception:
+                pass
+
+    try:
+        import _thread
+        try:
+            _thread.stack_size(12 * 1024)
+        except Exception:
+            pass
+        _thread.start_new_thread(_w, ())
+        _main_bg_on = True
+        _upload_done = True
+        return True
+    except Exception as e:
+        if _debug:
+            print("[ble] 起 main 线程失败:", e)
+        return False
 
 
 def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_started=False):
@@ -1067,16 +917,6 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
         # 永远查不到 —— 所以点了断开、广播还一直在发。
         if b"#LETU-BYEBYE" in data:
             print("电脑点了断开，关闭蓝牙服务")
-            # 必须在这里也调一次 _bye_hit()：正常路径是写入中断先认出暗号，
-            # 但 gatts_read 失败、或暗号被拆在两个包里时中断认不到，
-            # 只有 run() 线程能拼齐。若只置 _serving 不置 _bye，
-            # 菜单的 pump() 就认为"只是电脑临时断开、该补广播"，
-            # 每帧都去 _start_adv()，失败重试一次就是 750ms 的阻塞，
-            # 主线程被反复拖住 —— 蜂鸣器断续、屏幕字画不全。
-            try:
-                _bye_hit()
-            except Exception:
-                pass
             _serving = False
             break
         if _debug:
