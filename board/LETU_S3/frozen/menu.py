@@ -622,10 +622,15 @@ def ble_download():
 
     def _show(linked):
         try:
+            oled.fill(0)
             if linked:
-                MsgPage(["蓝牙已配对", ble_repl._name or "LETU-xxxx", "下载完自动返回"]).draw(oled)
+                oled.ctext_c("已配对", 18)
+                oled.ctext_c(ble_repl._name or "LETU-xxxx", 40)
             else:
-                MsgPage(["蓝牙下载模式", "等电脑连接", ble_repl._name or "LETU-xxxx", "长按D46退出"]).draw(oled)
+                oled.ctext_c("蓝牙下载", 10)
+                oled.ctext_c("等电脑连接", 30)
+                oled.ctext_c(ble_repl._name or "LETU-xxxx", 50)
+            oled.show()
         except Exception:
             pass
 
@@ -685,15 +690,10 @@ def ble_download():
     # 下载页结束（上传完或用户退出）后不要退回一级菜单：
     # 直接落到「程序应用」页，光标停在左上角「运行任务」，
     # 用户按确认进去选任务就能跑，这才是上传完该在的位置。
-    try:
-        pages["prog"].sel = 0
-    except Exception:
-        pass
-    try:
-        interact(pages["prog"])
-    except Exception:
-        pass
-    return None
+    # interact 是 run() 里的嵌套函数，模块级的 ble_download 够不到它。
+    # 直接调会 NameError 被 except 吞掉，于是永远退回一级菜单。
+    # 这里交还指令，由外层 interact 统一跳到「程序应用」并落光标。
+    return "GOTO:prog"
 
 
 def sys_info():
@@ -1128,68 +1128,76 @@ def run_task():
     # 明明连着却一个字都不往蓝牙写。发不出去时 send_text 自己会丢，不会报错。
     try:
         import ble_repl
+        ble_repl.ensure_tx()       # 发送句柄丢了就重新注册服务，否则 print 全被静默丢掉
         ble_repl.attach_print_tee(g)
     except Exception:
         pass
 
+    # ---- 任务跑在子线程，主线程盯 D46 ----
+    # 以前靠固件级中断（letu.abort）在主线程 exec 里抛 KeyboardInterrupt。
+    # 这块固件的 letu.abort 实际没把中断打进 exec，任务照跑，于是
+    # “长按退出后串口还在打印”；它一直发又会把广播顶起来，连断开都关不干净。
+    # 统一改成子线程 + 监视：长按先试一次软中断，700ms 还不停就复位，
+    # 保证一定停得住。
+    import _thread as _th
+    st = {"done": False}
     if ABORT_OK:
         try:
             letu.abort(True)
         except Exception:
             pass
-        aborted = False
+
+    def _worker():
         try:
             exec(src, g)
-        except KeyboardInterrupt:
-            aborted = True             # 长按 D46 → 在这里接住，直接回菜单
-        except Exception as e:
-            sys.print_exception(e)
-        finally:
-            _abort_off()
-        if aborted:
-            beep("abort")              # 被中断的提示音（三声低沉）
-        if KEYS:
-            KEYS.flush()
-        return None
-
-    # ---- 没有固件级中断：子线程跑任务，主线程看 D46，长按复位兜底 ----
-    import _thread
-    st = {"done": False, "err": None}
-
-    def worker():
-        try:
-            exec(src, g)
-        except Exception as e:
-            st["err"] = e
+        except Exception as _e:
+            try:
+                sys.print_exception(_e)
+            except Exception:
+                pass
         st["done"] = True
 
-    ok = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
     try:
-        _thread.start_new_thread(worker, ())
+        _th.start_new_thread(_worker, ())
     except Exception:
         try:
             exec(src, g)
-        except Exception as e:
-            sys.print_exception(e)
+        except Exception as _e:
+            sys.print_exception(_e)
+        _abort_off()
         if KEYS:
             KEYS.flush()
         return None
 
+    okpin = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
     held = None
     while not st["done"]:
-        if ok.value() == 0:
+        if okpin.value() == 0:
             if held is None:
                 held = time.ticks_ms()
             elif time.ticks_diff(time.ticks_ms(), held) > HOLD_ABORT_MS:
                 if KEYS:
                     KEYS.flush()
-                beep_off()
-                machine.reset()          # 长按 → 重启，任务立刻结束，回菜单
+                try:
+                    beep("back")        # 长按退出程序的提示音（所有任务通用）
+                except Exception:
+                    pass
+                if ABORT_OK:
+                    try:
+                        letu.abort(True)
+                    except Exception:
+                        pass
+                t0 = time.ticks_ms()
+                while not st["done"] and time.ticks_diff(time.ticks_ms(), t0) < 700:
+                    time.sleep_ms(20)
+                if not st["done"]:
+                    beep_off()
+                    machine.reset()
+                break
         else:
             held = None
         time.sleep_ms(20)
-    if st["err"] is not None:
-        sys.print_exception(st["err"])
+    _abort_off()
     if KEYS:
         KEYS.flush()
     return None              # None → 外层自动重画上一页（程序应用）
@@ -1471,6 +1479,16 @@ def run():
                 if not cb:
                     continue
                 r = cb()
+                if isinstance(r, str) and r.startswith("GOTO:"):
+                    _dst = r[5:]
+                    if _dst in pages:
+                        try:
+                            pages[_dst].sel = 0
+                        except Exception:
+                            pass
+                        interact(pages[_dst])
+                    pg.draw(oled)
+                    continue
                 if isinstance(r, str) and r.startswith("PARENT"):
                     return r                 # 冒泡给上一层，由它设光标
                 if r is None:

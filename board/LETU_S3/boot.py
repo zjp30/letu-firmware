@@ -129,11 +129,12 @@ try:
         try:
             menu.run()
         except KeyboardInterrupt:
-            # Mixly 打开 USB 串口会发 Ctrl-C。以前这里会让菜单退出回 REPL，
-            # 接着一个 Ctrl-D 就 soft reboot，蓝牙链路跟着断，网页上串口名乱跳。
-            # 现在直接吃掉，菜单不退出。
-            _log("menu got Ctrl-C, keep running")
-            continue
+            # 米思齐的 USB 上传必须先中断当前程序才能进 REPL 传文件。
+            # 以前这里把 Ctrl-C 吃掉，结果就是“中断失败”、屏幕不停闪。
+            # 这里必须放行：退出循环回 REPL，让上传继续。
+            # 蓝牙服务跑在独立线程里，菜单退出不影响广播和数据。
+            _log("menu got Ctrl-C, back to REPL for upload")
+            break
         except BaseException as e:
             _log("menu crash %r" % (e,))
             continue

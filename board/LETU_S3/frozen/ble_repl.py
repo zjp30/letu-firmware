@@ -63,7 +63,7 @@ _BTLOG = "/btlog.txt"
 def _btlog(msg):
     """诊断日志开关。默认关掉：每写一条都要动 flash，上传时来回写会明显拖慢。
     要排故障时把下面 return 那行注释掉，就会记到 /btlog.txt。"""
-    return
+    # return  # 临时打开排障
     try:
         import os
         with open(_BTLOG, "a") as f:
@@ -165,8 +165,12 @@ def _send(data):
     “连着但一个字都收不到”。这里在 _conn 为空时按单连接默认句柄 1
     试发一次，发成功就说明链路真的在，立刻把 _conn 记住。
     """
-    global _conn
+    global _conn, _adv_ok, _adv_ts
+    if not _serving:
+        # 服务已经停了（用户点了断开），一个字节都不许再发，也不许再补广播
+        return
     if _tx_handle is None or _ble is None:
+        _btlog("tx skip handle=%s ble=%s" % (_tx_handle, _ble is not None))
         if _debug:
             print("[tx] 跳过：tx=%s" % (_tx_handle,))
         return
@@ -192,6 +196,16 @@ def _send(data):
                     _btlog("tx busy @%d try%d %r" % (i, attempt, e))
                 time.sleep_ms(40)
         if not ok:
+            _btlog("tx giveup @%d total=%d" % (i, len(data)))
+            # 任务在跑，菜单不刷新，没人调 pump；而且 _conn 早就是 None，
+            # 断开中断第一句就 return，_need_adv 根本没被设上。所以这里不看
+            # 任何标志，直接按节流强制重开广播，否则永远是“不广播也不连接”。
+            try:
+                if not _adv_ok and time.ticks_diff(time.ticks_ms(), _adv_ts) > 1500:
+                    _adv_ts = time.ticks_ms()
+                    _start_adv()
+            except Exception:
+                pass
             break
         # 只有一次要发多包时才让步。上传脚本时板子每收一块只回 3 个字节，
         # 单包也硬等 6ms 的话，两千多块累计就是十几秒 —— 这就是
@@ -378,6 +392,10 @@ def pump():
     global _need_adv, _adv_ok, _adv_ts
     if not _need_adv:
         return
+    if _conn is not None:
+        # 已经连着就别动广播：gap_advertise(None) 会把现有链路踢断
+        _need_adv = False
+        return
     if _ble is None:
         _need_adv = False
         return
@@ -425,7 +443,7 @@ def _adv_now(_arg=None):
 
 
 def _irq(event, data):
-    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving, _disc_ms, _ever_rx
+    global _conn, _mtu, _rxbuf, _need_adv, _adv_ts, _serving, _disc_ms, _ever_rx, _adv_ok
     try:
         if len(_evs) < 40:
             _evs.append((event, data[0] if data else -1))
@@ -450,8 +468,14 @@ def _irq(event, data):
             print("BLE 探测连接断开，继续等待")
             return
         _disc_ms = time.ticks_ms()
-        _need_adv = False
-        print("BLE 已断开")
+        # 断开后广播就真的没了，必须把状态标成未广播，否则 start() 看到
+        # _adv_ok 还是 True 会直接早退，以为还在广播 —— 实际一个包都不发。
+        _adv_ok = False
+        _adv_ts = time.ticks_ms()
+        # 必须重新开广播：上传完米思齐会关掉 GATT，如果这里不补广播，
+        # 板子既不广播也连不上，网页那边却还显示"已连接"，点串口当然没反应。
+        _need_adv = True
+        print("BLE 已断开，重新广播")
     elif event == _IRQ_MTU_EXCHANGED:
         # 这块固件在 peripheral 角色下不上报 _IRQ_CENTRAL_CONNECT(1)，
         # 只有 MTU(21)/断开(2)/连接参数更新(27)。_conn 以前只靠 CONNECT 赋值，
@@ -609,6 +633,7 @@ def stop():
     _serving = False
     _disc_ms = 0
     _ever_rx = False
+    _need_adv_off = True
     # 这几项必须一起清：只清 _ble 不清 _svc_on，下次 start_service() 会
     # 立刻 return True 假成功 —— 页面显示“已开启”但一点广播都不发，
     # 表现就是“串口又没数据”。句柄不清，重新注册服务后也可能用旧句柄发。
@@ -649,6 +674,24 @@ def stop():
         # 几十毫秒就绪。关掉再建一次的话，第二次经常起不来看起来就是"连不上"。
         _conn = None
         _adv_ok = False
+
+
+def ensure_tx():
+    """确保发送句柄在。句柄丢了（服务被重建/重启过）时重新注册一次服务。
+
+    任务跑起来如果 _tx_handle 是 None，send_text 会一路静默丢弃，
+    表现就是 USB 有输出、蓝牙一个字没有。
+    """
+    global _tx_handle, _rx_handle
+    if _tx_handle is not None and _ble is not None:
+        return True
+    _btlog("ensure_tx: handle=%s ble=%s -> 重新 start()" % (_tx_handle, _ble is not None))
+    try:
+        start()
+    except Exception as e:
+        _btlog("ensure_tx start fail %r" % (e,))
+        return False
+    return _tx_handle is not None
 
 
 def is_connected():
