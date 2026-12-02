@@ -125,6 +125,17 @@ try:
             _log("ble resume on")
         except Exception as e:
             _log("ble resume fail %r" % (e,))
-    menu.run()
-except Exception as e:
-    _log("menu crash %r" % (e,))
+    while True:
+        try:
+            menu.run()
+        except KeyboardInterrupt:
+            # Mixly 打开 USB 串口会发 Ctrl-C。以前这里会让菜单退出回 REPL，
+            # 接着一个 Ctrl-D 就 soft reboot，蓝牙链路跟着断，网页上串口名乱跳。
+            # 现在直接吃掉，菜单不退出。
+            _log("menu got Ctrl-C, keep running")
+            continue
+        except BaseException as e:
+            _log("menu crash %r" % (e,))
+            continue
+except BaseException as e:
+    _log("boot fatal %r" % (e,))
