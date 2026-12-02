@@ -60,13 +60,13 @@ def _install():
         if back != src:                # 按内容回读比对（按字符数比会因中文多字节误判）
             return (False, 0, "校验失败")
         os.remove("/main.py")
-        # 关键：把"当前任务"游标改成刚装进来的这个槽位。
-        # menu.run_task() 只认 /cur_task.txt，不看界面上点的是哪一项；
-        # 不写这里，上传任务1之后点"运行任务"，跑的仍是上次选中的槽位。
+        # 刚传进来的这个槽位立刻成为"当前任务"：
+        # 不写这一笔，上传到任务5之后光标虽停在「运行任务」，
+        # run_task() 读到的还是上一次的 cur_task，一按确定就跑错槽位。
         try:
-            fc = open("/cur_task.txt", "w")
-            fc.write(str(n))
-            fc.close()
+            f = open("/cur_task.txt", "w")
+            f.write(str(n))
+            f.close()
         except Exception:
             pass
         return (True, n, "ok")
@@ -126,10 +126,7 @@ try:
         os.remove("/ble_next.txt")
     except OSError:
         pass
-    # 只有“刚用蓝牙传完程序、板子软复位”的那一次才自动开服务（/ble_next.txt 用完即删）。
-    # 不要再带 installed 条件：USB 上传也会把 installed 置真，结果每次开机都自动进
-    # 蓝牙下载模式，还多印两行“BLE 下载模式已开 / 脚本版本”，纯属噪音。
-    if _resume:
+    if _resume or installed:
         try:
             import ble_repl
             ble_repl.start_service()
@@ -137,18 +134,6 @@ try:
             _log("ble resume on")
         except Exception as e:
             _log("ble resume fail %r" % (e,))
-    while True:
-        try:
-            menu.run()
-        except KeyboardInterrupt:
-            # 米思齐的 USB 上传必须先中断当前程序才能进 REPL 传文件。
-            # 以前这里把 Ctrl-C 吃掉，结果就是“中断失败”、屏幕不停闪。
-            # 这里必须放行：退出循环回 REPL，让上传继续。
-            # 蓝牙服务跑在独立线程里，菜单退出不影响广播和数据。
-            _log("menu got Ctrl-C, back to REPL for upload")
-            break
-        except BaseException as e:
-            _log("menu crash %r" % (e,))
-            continue
-except BaseException as e:
-    _log("boot fatal %r" % (e,))
+    menu.run()
+except Exception as e:
+    _log("menu crash %r" % (e,))
