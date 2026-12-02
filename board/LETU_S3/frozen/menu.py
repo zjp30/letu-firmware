@@ -29,20 +29,21 @@ _LONG_MS = 500
 _DEBOUNCE_MS = 25
 REPEAT_DELAY = 380     # 按住多久开始连发
 REPEAT_RATE = 130      # 连发间隔
-# 任务运行中长按 D46 中断任务的功能已按要求删除（2026-12-03）。
-# 常量保留只为兼容旧引用，不再参与任何判定。
-HOLD_ABORT_MS = 0
+# 任务运行中长按 BOOT(GPIO0) 中断任务，判定窗口 800ms。
+# 为什么不是 D46：D46 同时是"确定/返回"键，长按判定会和菜单的长按返回互相干扰。
+# BOOT 只在"任务正在运行"期间被采样（letu.abort(True) 才使能），而那时菜单
+# 主循环并不读按键，所以不会和上/下/确定的任何操作冲突。
+HOLD_ABORT_MS = 800
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
-# 固件级"长按中断"已删除：原实现是 letu.abort(True) 起一个 C 侧高优先级任务盯 D46，
-# 长按约 450ms 调 mp_sched_keyboard_interrupt()，正在跑的任务当场抛 KeyboardInterrupt。
-# 现在固定关闭，任务运行期间不再采样 D46，也不会被长按打断。
+# 固件级"长按中断"：letu.abort(True) 让 C 侧那个高优先级任务开始盯 BOOT 脚，
+# 按住约 800ms 调 mp_sched_keyboard_interrupt()，正在跑的任务当场抛 KeyboardInterrupt。
 try:
     import letu
 except Exception:
     letu = None
-ABORT_OK = False
+ABORT_OK = (letu is not None) and hasattr(letu, "abort")
 VER = "v2.2"          # 菜单版本（刷固件后可用串口日志确认跑的是哪一版）
 # boot.py 在“刚上传完程序”时会把它设成 "prog"，run() 就直接打开“程序应用”页
 BOOT_PAGE = None
@@ -1121,9 +1122,57 @@ def run_task():
     except Exception:
         pass
 
-    # 任务运行期间不再采样 D46，也不再提供"长按中断"。
-    # 直接同步执行：任务正常结束或出错都回上一页（程序应用）；
-    # 任务里若写了死循环，靠断电或复位键退出，不再有按键打断这条路。
+    # 任务跑在子线程，主线程只等结束 —— 不能让任务里的大循环占住这个线程，
+    # 否则 KeyboardInterrupt 抛出来也没人能接、菜单更回不去。
+    # 中断由 C 侧那个监视 BOOT(GPIO0) 的任务触发，长按 800ms 抛 KeyboardInterrupt。
+    if ABORT_OK:
+        try:
+            letu.abort(True)
+        except Exception:
+            pass
+        st = {"done": False, "aborted": False}
+
+        def _w():
+            try:
+                exec(src, g)
+            except KeyboardInterrupt:
+                st["aborted"] = True       # 长按 BOOT → 接住，落回菜单
+            except Exception as e:
+                sys.print_exception(e)
+            finally:
+                st["done"] = True
+
+        import _thread
+        try:
+            _thread.stack_size(12 * 1024)
+        except Exception:
+            pass
+        try:
+            _thread.start_new_thread(_w, ())
+        except Exception:
+            # 起不了线程就退化为同步执行，宁可卡住也不能什么都不跑
+            try:
+                exec(src, g)
+            except KeyboardInterrupt:
+                st["aborted"] = True
+            except Exception as e:
+                sys.print_exception(e)
+            st["done"] = True
+
+        while not st["done"]:
+            time.sleep_ms(20)
+        try:
+            letu.abort(False)              # 任务结束就关掉监视，之后长按 BOOT 只当"上"键
+        except Exception:
+            pass
+        _abort_off()
+        if st["aborted"]:
+            beep("abort")                  # 被中断的提示音（三声低沉）
+        if KEYS:
+            KEYS.flush()
+        return None
+
+    # ---- 没有固件级中断能力的固件：同步执行，不提供按键打断 ----
     try:
         exec(src, g)
     except Exception as e:
