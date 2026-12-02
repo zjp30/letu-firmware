@@ -29,11 +29,11 @@ _LONG_MS = 500
 _DEBOUNCE_MS = 25
 REPEAT_DELAY = 380     # 按住多久开始连发
 REPEAT_RATE = 130      # 连发间隔
-# 任务运行中长按 BOOT(GPIO0) 中断任务，判定窗口 800ms。
+# 任务运行中长按 BOOT(GPIO0) 中断任务，判定窗口 600ms（C 侧 ABORT_HOLD_MS 同步）。
 # 为什么不是 D46：D46 同时是"确定/返回"键，长按判定会和菜单的长按返回互相干扰。
 # BOOT 只在"任务正在运行"期间被采样（letu.abort(True) 才使能），而那时菜单
 # 主循环并不读按键，所以不会和上/下/确定的任何操作冲突。
-HOLD_ABORT_MS = 800
+HOLD_ABORT_MS = 600
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
