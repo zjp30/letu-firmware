@@ -60,6 +60,15 @@ def _install():
         if back != src:                # 按内容回读比对（按字符数比会因中文多字节误判）
             return (False, 0, "校验失败")
         os.remove("/main.py")
+        # 关键：把"当前任务"游标改成刚装进来的这个槽位。
+        # menu.run_task() 只认 /cur_task.txt，不看界面上点的是哪一项；
+        # 不写这里，上传任务1之后点"运行任务"，跑的仍是上次选中的槽位。
+        try:
+            fc = open("/cur_task.txt", "w")
+            fc.write(str(n))
+            fc.close()
+        except Exception:
+            pass
         return (True, n, "ok")
     except Exception as e:
         return (False, 0, "安装失败 %r" % (e,))
