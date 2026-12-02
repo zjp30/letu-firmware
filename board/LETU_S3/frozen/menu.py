@@ -682,6 +682,17 @@ def ble_download():
         except Exception:
             break
         time.sleep_ms(60)
+    # 下载页结束（上传完或用户退出）后不要退回一级菜单：
+    # 直接落到「程序应用」页，光标停在左上角「运行任务」，
+    # 用户按确认进去选任务就能跑，这才是上传完该在的位置。
+    try:
+        pages["prog"].sel = 0
+    except Exception:
+        pass
+    try:
+        interact(pages["prog"])
+    except Exception:
+        pass
     return None
 
 
@@ -1111,10 +1122,13 @@ def run_task():
     # 只要蓝牙这条链路是连着的，任务里的 print 就发一份到 BLE：
     # 下载完程序不必插 USB 就能看见输出。以前这里还要求 /ble_dbg.txt 开关打开，
     # 而「蓝牙下载」页并不会写那个开关，从下载页连上的用户就永远收不到输出。
+    # 蓝牙这条链路只要还挂着，任务里的 print 就发一份到 BLE。
+    # 这里不再用 is_connected() 当门槛：NimBLE 在某些链路状态下 _conn 是空的，
+    # 但链路其实还能发（_send 里会用默认句柄补发），拿它当门槛会导致
+    # 明明连着却一个字都不往蓝牙写。发不出去时 send_text 自己会丢，不会报错。
     try:
         import ble_repl
-        if ble_repl.is_connected():
-            ble_repl.attach_print_tee(g)
+        ble_repl.attach_print_tee(g)
     except Exception:
         pass
 
