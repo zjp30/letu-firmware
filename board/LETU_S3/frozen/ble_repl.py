@@ -137,6 +137,18 @@ def _start_adv():
         _btlog("adv(plain) OK " + _name)
         return True
     except Exception as e:
+        # 这条 -30 基本是上一次广播没彻底停掉导致的状态冲突，隔一会再试几次
+        for _k in range(3):
+            try:
+                time.sleep_ms(150)
+                _ble.gap_advertise(None)
+                time.sleep_ms(100)
+                _ble.gap_advertise(200000, adv_data=adv, connectable=True)
+                _adv_ok = True
+                _btlog("adv retry OK %d" % _k)
+                return True
+            except Exception:
+                pass
         print("广播失败:", e)
         _btlog("adv FAIL %r" % (e,))
         _adv_ok = False
