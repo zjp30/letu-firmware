@@ -838,7 +838,7 @@ def gyro_yaw():
     if letu is None:
         return MsgPage(["没有 letu 模块", "固件不对", "刷 LetuRobot 固件"])
     _letu_sensor_up(letu)
-    inv = not gyro_flipped()
+    inv = gyro_flipped()          # C 侧 gyro_init(1) 才是倒置
     try:
         letu.auto_bias(True)
         r = letu.gyro_init(inv)
@@ -899,7 +899,7 @@ def show_yaw():
     if letu is None:
         return MsgPage(["没有 letu 模块"])
     _letu_sensor_up(letu)
-    inv = not gyro_flipped()
+    inv = gyro_flipped()          # C 侧 gyro_init(1) 才是倒置
     try:
         letu.auto_bias(True)
         r = letu.gyro_init(inv)
@@ -938,7 +938,7 @@ def gyro_flipped():
         f.close()
         return s.strip() == "1"
     except Exception:
-        return False
+        return True        # 没存过就是倒置：本板 MPU6050 贴在底面，出厂即倒装
 
 
 def set_flip(v):
@@ -954,10 +954,15 @@ def set_flip(v):
 def flip_page():
     """修改数据 → 陀螺倒置：两格选，标题右边显示当前状态。"""
     cur = gyro_flipped()
-    return GridView([
+    pg = GridView([
         ("正装", icon_box, (lambda: _flip_pick(False))),
         ("倒置", icon_box, (lambda: _flip_pick(True))),
     ], "陀螺仪方向", "当前" + ("倒置" if cur else "正装"))
+    try:
+        pg.sel = 1 if cur else 0      # 光标直接停在当前那一格
+    except Exception:
+        pass
+    return pg
 
 
 def _flip_pick(v):
@@ -965,7 +970,7 @@ def _flip_pick(v):
     letu = _letu()
     if letu:
         try:
-            letu.gyro_invert(not v)     # 倒置 → C 侧 s_gz_inv=False
+            letu.gyro_invert(v)         # C 侧 s_gz_inv：1 = 倒置
             letu.yaw_reset(0.0)
         except Exception:
             pass
