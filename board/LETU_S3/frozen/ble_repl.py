@@ -431,7 +431,7 @@ def _irq(event, data):
         _conn = data[0]
         _disc_ms = 0
         _rxbuf = bytearray()
-        print("BLE 已连接 conn=%s" % (data[0],))
+        _btlog("conn %s" % (data[0],))
     elif event == _IRQ_CENTRAL_DISCONNECT:
         # 协议栈刚 active(True) 时会抛一次杂散的断开事件，那时本来就没连过；
         # 把它当成"电脑断开"就会刚点开一秒就退出、根本来不及配对。
@@ -443,11 +443,11 @@ def _irq(event, data):
         # 那属于探测，不能算用户断开 —— 否则刚点开下载页一秒就弹回菜单。
         if not _ever_rx:
             _need_adv = True
-            print("BLE 探测连接断开，继续等待")
+            _btlog("probe disconnect, keep waiting")
             return
         _disc_ms = time.ticks_ms()
         _need_adv = False
-        print("BLE 已断开")
+        _btlog("disconnect")
     elif event == _IRQ_MTU_EXCHANGED:
         # 这块固件在 peripheral 角色下不上报 _IRQ_CENTRAL_CONNECT(1)，
         # 只有 MTU(21)/断开(2)/连接参数更新(27)。_conn 以前只靠 CONNECT 赋值，
@@ -982,7 +982,9 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
         # 发成功（_send 会把 _conn 补上）才算连上。
         if not connected_prev:
             now_ms = time.ticks_ms()
-            if time.ticks_diff(now_ms, last_boot_try) > 400:
+            # 700ms 试发一次就够：没连接时 gatts_notify 全是无效调用，
+            # 400ms 一次等于每秒多两三次空转，配对时容易和设备扫描抢资源。
+            if time.ticks_diff(now_ms, last_boot_try) > 700:
                 last_boot_try = now_ms
                 _send(_BANNER + b">>> ")
                 if _conn is not None:
@@ -1021,7 +1023,9 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
         # 把 IRQ 收到的字节搬出来
         n = len(_rxbuf)
         if n == 0:
-            time.sleep_ms(5)
+            # 10ms 一轮：数据是中断先塞进 _rxbuf 的，这里只是搬走，不用 5ms 抢。
+            # 5ms 时空转 200 次/秒，和屏幕刷新、任务线程抢 CPU，配对刚连上会顿。
+            time.sleep_ms(10)
             continue
         data = bytes(_rxbuf[:n])
         _rxbuf = _rxbuf[n:]          # bytearray 不支持 del 切片，用重新绑定

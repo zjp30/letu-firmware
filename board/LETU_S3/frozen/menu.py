@@ -516,9 +516,23 @@ class GridView:
             return
         if not _r:
             return
+        # 状态没变就不重画：draw_right 最后要 oled.show()，一屏 1KB 走 I2C
+        # 要十几毫秒，500ms 一次全屏刷会把 BLE 服务线程挤得一顿一顿。
+        if getattr(self, "_last_right", None) == _r:
+            return
+        self._last_right = _r
         try:
-            # 分页 "n/m" 最左到 x=55（3 字符），从 76 开始擦不会碰它
-            oled.fill_rect(76, 0, 46, 11, 0)
+            # 这里擦的宽度必须盖住整串（任务号两位 + "  BLE " + 状态三位 ≈ 66px）：
+            # 以前只擦 76..122 这 46px，状态从 OFF 变 ON、或任务号从 9 变 10 时
+            # 左端会留下上一帧的像素，屏幕上就是"数字有残影"。
+            oled.fill_rect(52, 0, 76, 11, 0)
+            # 擦的区域里原本可能有分页页码，按当前页重画一次
+            _n = len(self.items)
+            _pgs = (_n + self.PER - 1) // self.PER
+            if _pgs > 1:
+                _pg = self.sel // self.PER
+                _s = "%d/%d" % (_pg + 1, _pgs)
+                oled.text(_s, 64 - 3 * len(_s), 1, 1)
             rw = oled.cwidth(_r, 12)
             oled.ctext(_r, 121 - rw, 0, 1, 12)
             oled.show()
@@ -656,6 +670,7 @@ def ble_download():
     # 长按 D46 只是手动退出这一页，同样不关蓝牙 —— 关蓝牙只有两条路：
     # 米思齐页面点「断开」，或菜单「系统设置 → 蓝牙调试 → 关闭」。
     shown = False
+    uploaded = False
     svc_was_on = bool(getattr(ble_repl, "_svc_on", False))
     while True:
         try:
@@ -663,6 +678,7 @@ def ble_download():
                 ble_repl._upload_done = False
                 # 不再先画"上传完成"再等 700ms：来回切屏反而不流畅，
                 # 直接退回四宫格，光标落在左上角「运行任务」。
+                uploaded = True
                 try:
                     pages["prog"].sel = 0
                 except Exception:
@@ -685,8 +701,12 @@ def ble_download():
                     break
         except Exception:
             break
-        time.sleep_ms(60)
-    return None
+        # 100ms 一轮就够：这页只做两件事——看连接状态变没变、看长按。
+        # 以前 60ms 一轮，和 ble_repl 服务线程抢 CPU，配对刚连上时会顿一下。
+        time.sleep_ms(100)
+    # 上传完成 → 退回上一页并把光标指到第 1 项「运行任务」；
+    # 长按退出/电脑断开 → 保持原光标（None 表示沿用当前 sel）。
+    return "PARENT:0" if uploaded else None
 
 
 def sys_info():
@@ -1171,7 +1191,7 @@ def run_task():
             st["done"] = True
 
         while not st["done"]:
-            time.sleep_ms(20)
+            time.sleep_ms(30)
         try:
             letu.abort(False)              # 任务结束就关掉监视，之后长按 BOOT 只当"上"键
         except Exception:
@@ -1359,7 +1379,7 @@ def run():
             time.sleep_ms(80)
         for _c in _seq:
             oled._cmd(_c)
-        time.sleep_ms(20)
+        time.sleep_ms(30)
     except Exception:
         pass
     # 之后 1.5 秒内每 100ms 补一次"点亮"命令 + 重绘当前帧。
@@ -1407,7 +1427,7 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "%2d  BLE %s" % (cur_task(), _ble_state())),
+        ], "程序应用", lambda: "%2d  BLE %-3s" % (cur_task(), _ble_state())),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
@@ -1466,7 +1486,7 @@ def run():
             if not key:
                 _panel_retry_tick()
                 _ble_tick(pg)
-                time.sleep_ms(20)
+                time.sleep_ms(30)
                 continue
             if key == "back":
                 return None
@@ -1488,7 +1508,7 @@ def run():
                 elif isinstance(r, MsgPage):
                     r.draw(oled)
                     while not k.poll():
-                        time.sleep_ms(20)
+                        time.sleep_ms(30)
                     pg.draw(oled)
                 else:                        # 子页面（列表 / 四宫格）
                     back = interact(r)
@@ -1504,7 +1524,7 @@ def run():
             if not key:
                 _panel_retry_tick()
                 _ble_tick(pg)
-                time.sleep_ms(20)
+                time.sleep_ms(30)
                 continue
             if key == "up":
                 pg.move(-1)
