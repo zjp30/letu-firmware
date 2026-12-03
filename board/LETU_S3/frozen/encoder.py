@@ -77,7 +77,7 @@ def setGyroFlip(flipped):
     except Exception:
         pass
     try:
-        letu.gyro_invert(0 if flipped else 1)
+        letu.gyro_invert(1 if flipped else 0)
     except Exception:
         pass
     try:
