@@ -343,8 +343,9 @@ class Keys:
         self.up = Pin(KEY_UP, Pin.IN, Pin.PULL_UP)
         self.dn = Pin(KEY_DN, Pin.IN, Pin.PULL_UP)
         self.ok = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-        # 上电 200ms 内不采样，避开 GPIO0/46 的 strapping 判定
-        time.sleep_ms(200)
+        # 原来这里 sleep 200ms 等 strapping 结束，但那 200ms 全落在"屏幕还没画"
+        # 的窗口里，白屏时间被拉长。按键误判已经由下面的 ARM_MS=800 兜住，
+        # 这里不必再等。
         self._boot = time.ticks_ms()
         self._t = {}
         self._last = {}
@@ -1361,10 +1362,10 @@ def _boot_display():
     注意：这个 port 的 I2C 对象没有 deinit()，重建 = 直接再构造一个。
     返回 (i2c, attempt, cost_ms)"""
     t0 = time.ticks_ms()
-    time.sleep_ms(120)                 # 面板上电稳定（软复位兜底，不用死等）
+    time.sleep_ms(50)                  # 面板上电稳定（软复位兜底，不用死等）
     i2c = None
     attempt = 0
-    for attempt in range(1, 31):
+    for attempt in range(1, 21):
         try:
             if i2c is None:
                 i2c = I2C(0, scl=Pin(I2C_SCL), sda=Pin(I2C_SDA), freq=400000)
@@ -1378,7 +1379,7 @@ def _boot_display():
             except Exception:
                 pass
             i2c = None
-        time.sleep_ms(50)
+        time.sleep_ms(6)
     cost = time.ticks_diff(time.ticks_ms(), t0)
     _blog("oled attempt=%d cost=%dms ok=%s" % (attempt, cost, i2c is not None))
     if i2c is None:
@@ -1411,16 +1412,16 @@ def run():
     except Exception:
         pass
     # 冷上电时面板可能没吃到第一遍初始化命令，隔一下再补一遍（重复发无害）
-    time.sleep_ms(30)
+    time.sleep_ms(10)
     try:
         _seq = sh1106._CMD_INIT_SH1106 if OLED_CTRL == "sh1106" else sh1106._CMD_INIT_SSD1306
         if OLED_CTRL == "sh1106":
             # 0xE2 = SH1106 软件复位：让面板状态机重跑一次内部 POR。
             oled._cmd(0xE2)
-            time.sleep_ms(80)
+            time.sleep_ms(35)
         for _c in _seq:
             oled._cmd(_c)
-        time.sleep_ms(30)
+        time.sleep_ms(10)
     except Exception:
         pass
     # 之后 1.5 秒内每 100ms 补一次"点亮"命令 + 重绘当前帧。
