@@ -1391,7 +1391,7 @@ def run():
                 nums.append(i)
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
-        g = GridView(items, "选择任务", cur_task_name())
+        g = GridView(items, "选择任务", "当前%d" % cur_task())
         # 光标默认落在"当前任务"上：刚传完新程序进来，第一下确定就能跑它，
         # 不用再从第一项往下翻。当前任务不在列表里（文件被删）就退回第一项。
         try:
