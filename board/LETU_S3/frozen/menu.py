@@ -473,10 +473,14 @@ class GridView:
 
     PER = 4
 
-    def __init__(self, items, title=None, right=None):
+    def __init__(self, items, title=None, right=None, live_right=True):
         self.items = items
         self.title = title
         self.right = right
+        # live_right=False：空闲 tick 不去局部刷右侧状态。
+        # 主菜单标题「LetuRobot」几乎占满左半屏，右侧只剩十几像素，
+        # 那块每 500ms 刷一次既容易擦到标题、又没什么信息量，直接不刷。
+        self.live_right = live_right
         self.sel = 0
 
     def draw(self, oled):
@@ -1422,7 +1426,7 @@ def make_home():
         ("内置测试", icon_test, None),
         ("修改数据", icon_data, None),
         ("系统设置", icon_sys, None),
-    ], "LetuRobot", lambda: "BLE " + _ble_state())
+    ], "LetuRobot", lambda: "BLE " + _ble_state(), live_right=False)
 
 
 def run():
@@ -1542,6 +1546,8 @@ def run():
         if time.ticks_diff(now, _ble_tick_last[0]) < 500:
             return
         _ble_tick_last[0] = now
+        if not getattr(pg, "live_right", True):
+            return
         try:
             pg.draw_right(oled)
         except Exception:
