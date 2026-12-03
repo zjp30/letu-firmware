@@ -865,8 +865,11 @@ def _start_main_bg():
     所以后台跑起来之后串口监视器能一直看到输出。
     """
     global _main_bg_on, _upload_done, _last_slot
-    if _main_bg_on:
-        return True
+    # 每次上传收尾都必须重新看一遍刚写进来的程序。以前这里第一行就是
+    # "if _main_bg_on: return True"，只要之前跑过一次裸程序，这个标志就一直是
+    # True，之后每次上传都直接返回：不装槽位、不蜂鸣、/task 里也没有新文件，
+    # 屏幕上看着就是"上传成功了但什么都没发生"，一直到整机复位才好。
+    _last_slot = 0
     # 先装槽位：/main.py 带 "# LETU-TASK-SLOT:N" 就落成 /task/tN.py 并蜂鸣，
     # 让屏幕上"程序应用"里立刻多出这个任务；不是任务程序则原样返回。
     _slot = None
@@ -888,6 +891,29 @@ def _start_main_bg():
     if src is None:
         _btlog("main: 没找到程序")
         return False
+    # 米思齐蓝牙直传时 /main.py 不一定存在：程序已经被它直接写进 /task/tN.py，
+    # 这一份本来就在槽位里，只需要标记当前任务 + 蜂鸣 + 等手动运行，
+    # 不能再丢线程 exec —— 那又回到"传完自己跑、串口一个字都没有"。
+    if path.startswith("/task/t") and path.endswith(".py"):
+        try:
+            _n = int(path[7:-3])
+        except Exception:
+            _n = 0
+        if 1 <= _n <= _TASK_MAX:
+            _mark_current(path)
+            _last_slot = _n
+            _upload_done = True
+            try:
+                import menu
+                menu.beep("done")
+            except Exception:
+                pass
+            _btlog("task %d already in slot, not running" % _n)
+            return True
+    if _main_bg_on:
+        # 已经在跑的裸程序不重复起线程，但上面的槽位判断已经做过了，
+        # 不会再把"该装槽位"的上传吞掉。
+        return True
     _btlog("main: 运行 %s %dB tee=%s tx=%s" % (path, len(src), _tee_installed, _tx_handle))
     _mark_current(path)
     g = {"__name__": "__main__"}
@@ -897,6 +923,7 @@ def _start_main_bg():
         pass
 
     def _w():
+        global _main_bg_on
         try:
             exec(compile(src, "<main>", "exec"), g)
         except Exception as e:
@@ -904,6 +931,9 @@ def _start_main_bg():
                 sys.print_exception(e)
             except Exception:
                 pass
+        # 裸程序跑完就把标志放下：以前它一直是 True，跑过一次之后
+        # 后面上传的程序再也不会被起线程，也不会被装进槽位。
+        _main_bg_on = False
 
     try:
         import _thread
