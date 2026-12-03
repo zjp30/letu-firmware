@@ -141,23 +141,23 @@ def beep(kind="press"):
         _last_beep_ms = _now
     try:
         if kind == "ok":
-            _tone(2100, 45)
-            time.sleep_ms(25)
-            _tone(2700, 45)
+            _tone(2100, 34)
+            time.sleep_ms(19)
+            _tone(2700, 34)
         elif kind == "back":
-            _tone(1400, 60)
-            time.sleep_ms(40)
-            _tone(1000, 70)
+            _tone(1400, 45)
+            time.sleep_ms(30)
+            _tone(1000, 52)
         elif kind == "abort":              # 中断提示音：三声低沉、节奏快，与普通返回区分
             for _ in range(3):
-                _tone(1000, 65)
-                time.sleep_ms(35)
+                _tone(1000, 49)
+                time.sleep_ms(26)
         elif kind == "done":               # 上传/刷机成功：三声上扬（滴-滴-滴↗）
-            _tone(1800, 70)
-            time.sleep_ms(45)
-            _tone(2200, 70)
-            time.sleep_ms(45)
-            _tone(2700, 90)
+            _tone(1800, 52)
+            time.sleep_ms(34)
+            _tone(2200, 52)
+            time.sleep_ms(34)
+            _tone(2700, 68)
         else:
             _tone(2500, 28)
     except Exception:
@@ -1500,7 +1500,7 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "%2d %s" % (cur_task(), _ble_state())),
+        ], "程序应用", lambda: "%d BLE %s" % (cur_task(), _ble_state())),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
