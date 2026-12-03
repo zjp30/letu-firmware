@@ -1096,9 +1096,8 @@ def _abort_off():
 def run_task():
     """运行当前任务：黑屏 → 跑任务 → 结束/出错都回到程序应用菜单。
 
-    任务运行期间不采样 D46，"长按中断"已删除：没有固件级 keyboard interrupt，
-    也没有"子线程 + 主线程盯 D46 复位"的兜底。任务里若写了死循环，
-    只能断电或按复位键退出。"""
+    任务运行期间由 C 侧监视 BOOT(GPIO0)，长按 600ms 抛 KeyboardInterrupt 落回菜单。
+    不用 D46 是因为它同时是确定/返回键，长按判定会和菜单的长按返回打架。"""
     import sys
     n = cur_task()
     if not task_exists(n):
@@ -1124,7 +1123,7 @@ def run_task():
 
     # 任务跑在子线程，主线程只等结束 —— 不能让任务里的大循环占住这个线程，
     # 否则 KeyboardInterrupt 抛出来也没人能接、菜单更回不去。
-    # 中断由 C 侧那个监视 BOOT(GPIO0) 的任务触发，长按 800ms 抛 KeyboardInterrupt。
+    # 中断由 C 侧那个监视 BOOT(GPIO0) 的任务触发，长按 600ms 抛 KeyboardInterrupt。
     if ABORT_OK:
         try:
             letu.abort(True)
