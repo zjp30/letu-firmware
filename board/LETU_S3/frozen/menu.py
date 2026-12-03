@@ -669,6 +669,14 @@ def ble_download():
     # 先把页面画出来再去开蓝牙：start() 首次要等 2 秒广播才真出包，
     # 先画图的话点是秒进，不会给人"点了没反应"的感觉。
     _show(False)
+    # 进页面先把上一轮的上传完成标志清干净：这个标志不复位的话，
+    # 第二次点「蓝牙下载」页面会一进来就判"已传完"，秒退回四宫格，
+    # 米思齐那边还以为连着，第二个文件怎么写都到不了板子上。
+    try:
+        ble_repl._upload_done = False
+        ble_repl._last_slot = 0
+    except Exception:
+        pass
     try:
         if not ble_repl.start_service():
             time.sleep_ms(500)

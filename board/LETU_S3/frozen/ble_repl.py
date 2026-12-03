@@ -959,7 +959,7 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
     on_link       : 回调 on_link(True/False)，连接建立或断开时各调一次，用来刷屏
     _already_started : start_service() 已经开过广播，这里不要再来一遍
     """
-    global _serving, _rxbuf, _disc_ms, _ever_rx, _need_adv, _conn
+    global _serving, _rxbuf, _disc_ms, _ever_rx, _need_adv, _conn, _upload_done
     # _need_adv / _conn 必须一起声明：下面断开分支要给它们赋值，
     # 少写一个就会变成局部变量，函数一跑就 UnboundLocalError，
     # 服务线程当场死掉 —— 表现就是"点进蓝牙下载马上就退出"。
@@ -1075,6 +1075,9 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
             if code == 0x01:                      # Ctrl-A 进 raw
                 mode_raw = True
                 pending = bytearray()
+                # 新的一轮上传开始了：把上一轮的完成标志清掉，
+                # 否则菜单那边会把它当成"这一轮也传完了"。
+                _upload_done = False
                 _send(_RAW_PROMPT)
             elif code == 0x02:                    # Ctrl-B 回普通
                 mode_raw = False
