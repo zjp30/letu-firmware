@@ -704,9 +704,9 @@ def ble_download():
         # 100ms 一轮就够：这页只做两件事——看连接状态变没变、看长按。
         # 以前 60ms 一轮，和 ble_repl 服务线程抢 CPU，配对刚连上时会顿一下。
         time.sleep_ms(100)
-    # 上传完成 → 退回上一页并把光标指到第 1 项「运行任务」；
-    # 长按退出/电脑断开 → 保持原光标（None 表示沿用当前 sel）。
-    return "PARENT:0" if uploaded else None
+    # 上传完成 → 就地停在本页并把光标指到第 1 项「运行任务」（STAY 由 interact
+    # 消化，不退出到一级菜单）；长按退出/电脑断开 → 保持原光标（None）。
+    return "STAY:0" if uploaded else None
 
 
 def sys_info():
@@ -1501,6 +1501,13 @@ def run():
                 if not cb:
                     continue
                 r = cb()
+                if isinstance(r, str) and r.startswith("STAY"):
+                    # 子页要求"别退出去，就地停在这一项"（蓝牙下载完要停在
+                    # 「运行任务」）。以前只能 return None，父层会重绘成上一页，
+                    # 屏幕上就变成退出到一级菜单、四宫格光标还停在「蓝牙下载」。
+                    apply_sel(pg, r)
+                    pg.draw(oled)
+                    continue
                 if isinstance(r, str) and r.startswith("PARENT"):
                     return r                 # 冒泡给上一层，由它设光标
                 if r is None:
