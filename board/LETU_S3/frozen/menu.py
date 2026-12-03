@@ -121,11 +121,24 @@ def _tone(freq, ms):
             pass
 
 
+_BEEP_GAP = 350          # 两次"按键音"的最小间隔，短于此的重复按下按抖动处理
+_last_beep_ms = 0
+
+
 def beep(kind="press"):
     """press=单短声  ok=两声上扬  back=两声下沉；音量按 VOL 档"""
+    global _last_beep_ms
     if VOL <= 0:
         beep_off()
         return
+    # 打开串口时浏览器会拨 DTR/RTS，GPIO0（就是"上"键）会被拉低两次，
+    # 每一下都当成一次按键 —— 于是"响两声"、光标顺手跳两格。
+    # 人的手不可能在 350ms 内连点两下上下键，这里把这两下并成一声。
+    if kind == "press":
+        _now = time.ticks_ms()
+        if time.ticks_diff(_now, _last_beep_ms) < _BEEP_GAP:
+            return
+        _last_beep_ms = _now
     try:
         if kind == "ok":
             _tone(2100, 45)
@@ -322,6 +335,9 @@ class Keys:
     # 期间 GPIO0（BOOT，也就是"上"键）会被拉低一两次，200ms 的构造延迟挡不住，
     # 结果就是复位后光标自己从「运行任务」往下跑两格，落到「蓝牙下载」上。
     ARM_MS = 800
+    # 两次"新的按下"之间的最小间隔：开串口时 DTR/RTS 会把 GPIO0 拉低两次，
+    # 第二下如果也算数，光标就跟着跳两格。这个窗口专治这种电气抖动。
+    NAV_LOCK = 300
 
     def __init__(self):
         self.up = Pin(KEY_UP, Pin.IN, Pin.PULL_UP)
@@ -332,6 +348,7 @@ class Keys:
         self._boot = time.ticks_ms()
         self._t = {}
         self._last = {}
+        self._navAt = 0
         self._ok_block = False
         self.last = None
 
@@ -341,6 +358,9 @@ class Keys:
             if name not in self._t:
                 self._t[name] = now
                 self._last[name] = now
+                if time.ticks_diff(now, self._navAt) < self.NAV_LOCK:
+                    return False          # 电气抖动，第二下不算
+                self._navAt = now
                 return True
             if (time.ticks_diff(now, self._t[name]) > REPEAT_DELAY and
                     time.ticks_diff(now, self._last[name]) >= REPEAT_RATE):
