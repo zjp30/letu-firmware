@@ -350,6 +350,10 @@ _evs = []          # 最近收到的 BLE 事件，diag() 里打印，用来确�
 _need_adv = False  # 断开后待补广播：NimBLE 不允许在 IRQ 里 gap_advertise
 _adv_ts = 0        # 断开时刻，用来等协议栈把链路资源放开
 _ADV_DELAY_MS = 2000
+# 用户主动「断开」或关蓝牙后置真：表示这是"彻底关"，pump() 不许再自作主张补广播。
+# 以前只有 stop() 里赋值、没有任何地方读它，于是断开几秒后广播又被 pump() 拉起来，
+# 板子重新变成可搜索状态，屏幕也跟着回到"蓝牙下载/等电脑连接"那一屏。
+_need_adv_off = False
 
 
 def pump():
@@ -364,6 +368,10 @@ def pump():
        所以断开后先等 _ADV_DELAY_MS 让链路资源释放再重开。
     """
     global _need_adv, _adv_ok, _adv_ts
+    if _need_adv_off:
+        # 用户点了「断开」/「关闭蓝牙」：这是彻底关，不再自动补广播。
+        _need_adv = False
+        return
     if not _need_adv:
         return
     if _ble is None:
@@ -486,7 +494,10 @@ def _irq(event, data):
 
 def start(name_prefix=None):
     """只做初始化和广播，不阻塞。"""
-    global _ble, _tx_handle, _rx_handle
+    global _ble, _tx_handle, _rx_handle, _need_adv_off
+    # 重新开蓝牙：解掉"彻底关"的锁，否则 pump() 永远拒绝补广播，
+    # 表现就是点了「蓝牙下载」屏幕显示在广播、电脑却搜不到。
+    _need_adv_off = False
     if _ble is not None and _adv_ok:
         return True
     if _ble is None:
@@ -593,10 +604,15 @@ def start_service(idle_limit_ms=0):
 
 def stop():
     global _ble, _conn, _adv_ok, _serving, _disc_ms, _ever_rx
-    global _svc_on, _tx_handle, _rx_handle, _mtu
+    global _svc_on, _tx_handle, _rx_handle, _mtu, _need_adv, _need_adv_off
     _serving = False
     _disc_ms = 0
     _ever_rx = False
+    # 用户主动断开/关蓝牙 = 彻底关：把"待补广播"按死，pump() 不许再把广播拉起来。
+    # 不清这一笔，断开两三秒后广播会自己回来，板子又变成可搜索状态，
+    # 屏幕也跟着跳回"蓝牙下载/等电脑连接"。
+    _need_adv_off = True
+    _need_adv = False
     # 这几项必须一起清：只清 _ble 不清 _svc_on，下次 start_service() 会
     # 立刻 return True 假成功 —— 页面显示“已开启”但一点广播都不发，
     # 表现就是“串口又没数据”。句柄不清，重新注册服务后也可能用旧句柄发。

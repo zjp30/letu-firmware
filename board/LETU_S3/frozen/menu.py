@@ -1041,6 +1041,18 @@ def task_exists(n):
         return False
 
 
+def cur_task_name():
+    """标题栏右侧显示"当前选中的是哪个任务文件"。
+
+    以前这个位置印的是 BLE 状态（BLE ON/--/OFF），可它紧挨着「选择任务」，
+    看起来更像"当前是哪个程序"，容易误导。现在统一显示任务名：
+    积木里填了 4 字备注就用备注，没填就显示"任务N"。
+    """
+    n = cur_task()
+    lab = task_label(n)
+    return lab if lab else "任务%d" % n
+
+
 def choose_task(n):
     set_cur_task(n)
     return "PARENT:0"        # 跳回上一页，并把光标停在“运行任务”(第1项)上，方便直接按确定
@@ -1368,6 +1380,7 @@ def run():
 
     def _task_choose_page():
         items = []
+        nums = []
         for i in range(1, TASK_MAX + 1):
             if task_exists(i):
                 # 图标固定是“方框里显示任务序号 N”；文字默认“任务N”，
@@ -1375,9 +1388,18 @@ def run():
                 lab = task_label(i)
                 items.append((lab if lab else "任务%d" % i, icon_task_no(i),
                               (lambda n=i: choose_task(n))))
+                nums.append(i)
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
-        return GridView(items, "选择任务", "当前%d" % cur_task())
+        g = GridView(items, "选择任务", cur_task_name())
+        # 光标默认落在"当前任务"上：刚传完新程序进来，第一下确定就能跑它，
+        # 不用再从第一项往下翻。当前任务不在列表里（文件被删）就退回第一项。
+        try:
+            c = cur_task()
+            g.sel = nums.index(c) if c in nums else 0
+        except Exception:
+            pass
+        return g
 
     pages = {
         "prog": GridView([
@@ -1385,7 +1407,7 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "BLE " + _ble_state()),
+        ], "程序应用", lambda: cur_task_name()),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
