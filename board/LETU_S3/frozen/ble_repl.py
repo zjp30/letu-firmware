@@ -846,11 +846,8 @@ def _install_main_task():
         f = open("/cur_task.txt", "w")
         f.write(str(n))
         f.close()
-        try:
-            import menu
-            menu.beep("done")          # 三声上扬：上传成功、已进槽位
-        except Exception:
-            pass
+        # 蜂鸣交给调用方在回包之后播放：beep 是软件方波忙等 300ms 左右，
+        # 放在这里会让米思齐多等一个「回包超时窗口」，上传后就显得卡一下。
         _btlog("install ok t%d %dB" % (n, len(src)))
         return n
     except Exception as e:
@@ -903,11 +900,6 @@ def _start_main_bg():
             _mark_current(path)
             _last_slot = _n
             _upload_done = True
-            try:
-                import menu
-                menu.beep("done")
-            except Exception:
-                pass
             _btlog("task %d already in slot, not running" % _n)
             return True
     if _main_bg_on:
@@ -1100,6 +1092,13 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
                         started = _start_main_bg()
                         _btlog("ctrl-d(raw) start=%s" % started)
                         _send(b"\x04\x04>")
+                        # 回包先出去，再响：蜂鸣是忙等方波，先响会把回包拖慢
+                        if started and _last_slot:
+                            try:
+                                import menu
+                                menu.beep("done")
+                            except Exception:
+                                pass
                     else:
                         o, e = _exec(cmd)
                         _send(o + b"\x04" + e + b"\x04" + b">")
@@ -1117,6 +1116,14 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
                         else:
                             _send(b"\r\nrun main.py\r\n")
                             print("[ble] main.py 后台启动")
+                        # 先回包再蜂鸣：beep 忙等约 300ms，放前面会让米思齐
+                        # 多等一个超时窗口，上传收尾就显得卡顿。
+                        if _last_slot:
+                            try:
+                                import menu
+                                menu.beep("done")
+                            except Exception:
+                                pass
                     else:
                         _send(b"\r\n>>> ")
             elif code in (0x0d, 0x0a):
