@@ -500,6 +500,7 @@ class GridView:
                     _rx = 128 - _rw - 2
                     if _rx < 60:          # 60 之前是标题「LetuRobot」的地盘
                         _rx = 60
+                    self._right_x0 = _rx
                     oled.ctext(_r, _rx, 0, 1, 12)
             pgs = (n + self.PER - 1) // self.PER
             if pgs > 1:
@@ -575,6 +576,13 @@ class GridView:
             _n = len(self.items)
             _pgs = (_n + self.PER - 1) // self.PER
             x0 = rx
+            # 任务号从 9 变 10 时整串会变宽、左边界左移，只按"这一帧"的宽度擦
+            # 会漏掉上一帧更靠左的那一截，屏幕上就是数字左端有残影。
+            # 记住上一次的起点，取两者靠左的那个，一次擦干净。
+            _prev = getattr(self, "_right_x0", None)
+            if _prev is not None and _prev < x0:
+                x0 = _prev
+            self._right_x0 = rx
             if _pgs > 1:              # 有页码时页码区一并擦掉重画
                 x0 = 51 if x0 > 51 else x0
             oled.fill_rect(x0, 0, 128 - x0, 11, 0)
@@ -1488,7 +1496,7 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "%d %s" % (cur_task(), _ble_state())),
+        ], "程序应用", lambda: "%2d %s" % (cur_task(), _ble_state())),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
