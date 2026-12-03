@@ -627,9 +627,9 @@ def ble_download():
     def _show(linked):
         try:
             if linked:
-                MsgPage(["蓝牙已配对", ble_repl._name or "LETU-xxxx", "下载完自动返回"]).draw(oled)
+                MsgPage(["蓝牙已配对", ble_repl._name or "LETU-xxxx"]).draw(oled)
             else:
-                MsgPage(["蓝牙下载模式", "等电脑连接", ble_repl._name or "LETU-xxxx", "长按D46退出"]).draw(oled)
+                MsgPage(["蓝牙下载模式", "等电脑连接", ble_repl._name or "LETU-xxxx"]).draw(oled)
         except Exception:
             pass
 
