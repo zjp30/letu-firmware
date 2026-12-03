@@ -1488,7 +1488,7 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "%2d  BLE %-3s" % (cur_task(), _ble_state())),
+        ], "程序应用", lambda: "%d %s" % (cur_task(), _ble_state())),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
