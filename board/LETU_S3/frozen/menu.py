@@ -492,12 +492,19 @@ class GridView:
                 # 主菜单右上角的 "BLE ON/OFF" 才能跟着蓝牙开关实时变，不必重启。
                 _r = self.right() if callable(self.right) else self.right
                 if _r:
-                    rw = oled.cwidth(_r, 12)
-                    oled.ctext(_r, 121 - rw, 0, 1, 12)
+                    # ASCII 在 framebuf 里每字符实占 8px（不是 6），按真实宽度右对齐，
+                    # 右边留 2px。否则 "BLE OFF" 这种长串会顶出屏幕右沿被裁。
+                    _rw = 0
+                    for _c in _r:
+                        _rw += 8 if ord(_c) < 0x80 else 12
+                    _rx = 128 - _rw - 2
+                    if _rx < 60:          # 60 之前是标题「LetuRobot」的地盘
+                        _rx = 60
+                    oled.ctext(_r, _rx, 0, 1, 12)
             pgs = (n + self.PER - 1) // self.PER
             if pgs > 1:
                 s = "%d/%d" % (page + 1, pgs)
-                oled.text(s, 64 - 3 * len(s), 1, 1)
+                oled.text(s, 52, 1, 1)
             oled.hline(0, 11, 128, 1)
             top = 12
         ch = (64 - top) // 2
@@ -556,19 +563,26 @@ class GridView:
             return
         self._last_right = _r
         try:
-            # 这里擦的宽度必须盖住整串（任务号两位 + "  BLE " + 状态三位 ≈ 66px）：
-            # 以前只擦 76..122 这 46px，状态从 OFF 变 ON、或任务号从 9 变 10 时
-            # 左端会留下上一帧的像素，屏幕上就是"数字有残影"。
-            oled.fill_rect(52, 0, 76, 11, 0)
-            # 擦的区域里原本可能有分页页码，按当前页重画一次
+            # 擦除区不能再写死从 52 起：主菜单标题「LetuRobot」跑到 x=58，
+            # 从 52 擦会把末尾的 t 抹掉，而重画只从 85 往后，t 就再也回不来。
+            # 现在按本次要画的串宽算出左边界，并压一条 60 的红线。
+            _rw = 0
+            for _c in _r:
+                _rw += 8 if ord(_c) < 0x80 else 12
+            rx = 128 - _rw - 2
+            if rx < 60:
+                rx = 60
             _n = len(self.items)
             _pgs = (_n + self.PER - 1) // self.PER
+            x0 = rx
+            if _pgs > 1:              # 有页码时页码区一并擦掉重画
+                x0 = 51 if x0 > 51 else x0
+            oled.fill_rect(x0, 0, 128 - x0, 11, 0)
             if _pgs > 1:
                 _pg = self.sel // self.PER
                 _s = "%d/%d" % (_pg + 1, _pgs)
-                oled.text(_s, 64 - 3 * len(_s), 1, 1)
-            rw = oled.cwidth(_r, 12)
-            oled.ctext(_r, 121 - rw, 0, 1, 12)
+                oled.text(_s, 52, 1, 1)
+            oled.ctext(_r, rx, 0, 1, 12)
             oled.show()
         except Exception:
             pass
