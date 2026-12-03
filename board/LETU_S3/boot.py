@@ -12,6 +12,17 @@ import os
 MARK = "LETU-TASK-SLOT:"
 TASK_MAX = 12
 
+# 蓝牙上传（米思齐直连）是直接往 /task/tN.py 写的，父目录不存在就 ENOENT，
+# 于是出现"传完没反应、槽位里也没有"。全新板子的 vfs 里没有 /task，
+# 而 _install() 只有 USB 上传才会走到，所以这里开机就先把它建好。
+try:
+    os.stat("/task")
+except OSError:
+    try:
+        os.mkdir("/task")
+    except Exception:
+        pass
+
 
 def _log(m):
     try:
