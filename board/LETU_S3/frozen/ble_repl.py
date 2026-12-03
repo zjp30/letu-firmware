@@ -96,8 +96,24 @@ def _resp_payload():
 
 
 def _adv_name():
-    # 统一广播名：米思齐里看到的就是 LetuRobot_BLE
-    return "LetuRobot_BLE"
+    # 广播名带 MAC 后两字节，和 1201c 一致：LETU-639E，多块板同场也能分清。
+    # 这块固件的 config("mac") 返回 (addr_type, b"\xb0\xa6...")，要取第二个。
+    try:
+        r = _ble.config("mac")
+    except Exception:
+        try:
+            _b = bluetooth.BLE()
+            _b.active(True)
+            time.sleep_ms(300)
+            r = _b.config("mac")
+        except Exception:
+            return "LETU-0000"
+    try:
+        if isinstance(r, tuple):
+            r = r[1]
+        return "LETU-%02X%02X" % (r[4], r[5])
+    except Exception:
+        return "LETU-0000"
 
 
 def _start_adv():
