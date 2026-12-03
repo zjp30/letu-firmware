@@ -734,6 +734,7 @@ def _exec(cmd_bytes):
 
 
 _main_bg_on = False
+_last_slot = 0          # 本次上传装进的任务号（0 = 不是任务程序），回包时用它报"已存到任务N"
 _upload_done = False   # 上传完（Ctrl-D 收到且 main.py 跑起来）给下载页一个"可以退了"的信号
 
 
@@ -863,7 +864,7 @@ def _start_main_bg():
     程序里的 print 走全局 _tee（蓝牙下载/蓝牙调试打开时装的），
     所以后台跑起来之后串口监视器能一直看到输出。
     """
-    global _main_bg_on, _upload_done
+    global _main_bg_on, _upload_done, _last_slot
     if _main_bg_on:
         return True
     # 先装槽位：/main.py 带 "# LETU-TASK-SLOT:N" 就落成 /task/tN.py 并蜂鸣，
@@ -874,10 +875,16 @@ def _start_main_bg():
     except Exception:
         _slot = None
     if _slot:
-        # 直接用刚装好的那一槽，避免 /task 里多个文件 mtime 同秒时挑错。
-        src, path = open("/task/t%d.py" % _slot).read(), "/task/t%d.py" % _slot
-    else:
-        src, path = _pick_program()
+        # 任务程序：装进槽位、蜂鸣、退回「程序应用」就够了，不自动执行。
+        # 以前这里顺手 exec，屏幕上能看到程序在跑，但米思齐的串口监视器是空的
+        # —— 程序几百毫秒就跑完了，等它"传完→断开→再连"切过去，一个字都没有；
+        # 而且和菜单里那个任务重复，看着像"传完自己乱跑"。学生按「运行任务」
+        # 再跑，串口早就连上了，输出一条不丢。
+        _last_slot = _slot
+        _upload_done = True
+        _btlog("task %d saved, not running" % _slot)
+        return True
+    src, path = _pick_program()
     if src is None:
         _btlog("main: 没找到程序")
         return False
@@ -1060,13 +1067,17 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
                 else:
                     # 普通模式 Ctrl-D：米思齐上传完就发这一个字节。
                     # 以前这里 machine.reset()，一重启蓝牙链路就断，米思齐
-                    # 上面还挂着"已连接"，实际一个字节都收不到 —— 这就是
-                    # "程序运行没数据"的根子。现在不重启：把刚传进来的
-                    # /main.py 丢到后台线程跑，连接保持，print 继续回传。
+                    # 上面还挂着"已连接"，实际一个字节都收不到。
+                    # 现在：任务程序只装槽位（回一句"已存到任务N"），不自动跑；
+                    # 不带任务标记的裸程序才丢后台线程跑，保持连接。
                     pending = bytearray()
                     if _start_main_bg():
-                        _send(b"\r\nrun main.py\r\n")
-                        print("[ble] main.py 后台启动")
+                        if _last_slot:
+                            _send(b"\r\ntask %d saved\r\n" % _last_slot)
+                            print("[ble] 任务 %d 已入槽位，等待手动运行" % _last_slot)
+                        else:
+                            _send(b"\r\nrun main.py\r\n")
+                            print("[ble] main.py 后台启动")
                     else:
                         _send(b"\r\n>>> ")
             elif code in (0x0d, 0x0a):
