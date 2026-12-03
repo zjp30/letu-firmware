@@ -318,12 +318,18 @@ def icon_task_no(n):
 
 
 class Keys:
+    # 上电/复位后这段时间内一律不认键：米思齐上传完会拉 EN/RTS 复位，
+    # 期间 GPIO0（BOOT，也就是"上"键）会被拉低一两次，200ms 的构造延迟挡不住，
+    # 结果就是复位后光标自己从「运行任务」往下跑两格，落到「蓝牙下载」上。
+    ARM_MS = 800
+
     def __init__(self):
         self.up = Pin(KEY_UP, Pin.IN, Pin.PULL_UP)
         self.dn = Pin(KEY_DN, Pin.IN, Pin.PULL_UP)
         self.ok = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
         # 上电 200ms 内不采样，避开 GPIO0/46 的 strapping 判定
         time.sleep_ms(200)
+        self._boot = time.ticks_ms()
         self._t = {}
         self._last = {}
         self._ok_block = False
@@ -356,6 +362,13 @@ class Keys:
     def poll(self):
         """返回 'up' / 'dn' / 'ok' / 'back'（长按确定=返回） 或 None"""
         now = time.ticks_ms()
+        # 上电/复位后的 ARM_MS 窗口里清空按键状态、不产生任何事件：
+        # GPIO0 被外部复位时序拉低时不能当成"上"，否则光标会自己跑。
+        if time.ticks_diff(now, self._boot) < self.ARM_MS:
+            self._t.clear()
+            self._last.clear()
+            self._ok_block = True
+            return None
         if self._nav("up", self.up.value() == 0, now):
             beep("press")
             return "up"
@@ -1540,7 +1553,12 @@ def run():
                 pg.move(1)
                 pg.draw(oled)
             elif key == "ok":
-                interact(pages[("prog", "test", "data", "sys")[pg.sel]])
+                sub = pages[("prog", "test", "data", "sys")[pg.sel]]
+                # 进「程序应用」一律从第 1 格「运行任务」起步：这页之前如果停在
+                # 「蓝牙下载」，上传完复位再进来就会直接落在那一格上。
+                if sub is pages["prog"]:
+                    sub.sel = 0
+                interact(sub)
                 pg.draw(oled)
 
     # 刚上传完程序：进“程序应用”四宫格，光标直接停在第一格「运行任务」，
