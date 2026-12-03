@@ -127,24 +127,14 @@ try:
     # 蓝牙一律不在开机时启动：只有菜单「系统设置 → 蓝牙调试 → 打开」才广播。
     # 以前这里会按 /ble_next.txt 或上次的开关自动恢复，导致没点也能被电脑搜到。
     #
-    # 唯一例外：刚用米思齐通过蓝牙传完程序、板子 soft reboot 的那一次。
-    # 这时 ble_repl 留了 /ble_next.txt，把服务开起来让米思齐重连就能看到输出；
-    # 标记用完即删，之后冷启动（比赛）永远不会自动广播。
-    _resume = False
+    # 蓝牙只能从菜单两条路开：「程序应用 → 蓝牙下载」，或「系统设置 → 蓝牙调试 → 打开」。
+    # 这里不再按 /ble_next.txt 或"刚装完任务"自动 start_service()：以前自动开会
+    # 在 USB 上传后的串口里刷 "BLE 设备名 / 下载模式已开 / 脚本版本"，看着像
+    # 没点任何键就自己进了下载模式，而且比赛前不该有板子在乱广播。
     try:
-        os.stat("/ble_next.txt")
-        _resume = True
-        os.remove("/ble_next.txt")
+        os.remove("/ble_next.txt")     # 旧标记只清不用
     except OSError:
         pass
-    if _resume or installed:
-        try:
-            import ble_repl
-            ble_repl.start_service()
-            ble_repl.install_print_tee()
-            _log("ble resume on")
-        except Exception as e:
-            _log("ble resume fail %r" % (e,))
     menu.run()
 except Exception as e:
     _log("menu crash %r" % (e,))

@@ -542,7 +542,7 @@ def start(name_prefix=None):
         print("GATT 注册失败:", e)
         return False
     ok = _start_adv()
-    print("BLE 设备名:", _name, "| 广播:", ok, "| 句柄 tx=%s rx=%s" % (_tx_handle, _rx_handle))
+    _btlog("adv name=%s ok=%s tx=%s rx=%s" % (_name, ok, _tx_handle, _rx_handle))
     return ok
 
 
@@ -940,8 +940,10 @@ def run(idle_limit_ms=0, key_pin=None, key_long_ms=800, on_link=None, _already_s
     _serving = True
     _disc_ms = 0
     _ever_rx = False
-    print("BLE 下载模式已开：%s，等待网页连接…" % _name)
-    print("脚本版本:", _VER)
+    # 启动这三行只写 btlog，不打到 USB 串口：开蓝牙时串口监视器里冒出
+    # "设备名/下载模式已开/脚本版本"会让人以为程序自己进了下载模式。
+    _btlog("run start name=%s" % _name)
+    _btlog("ver %s" % _VER)
 
     key_down_ms = None
     mode_raw = False
