@@ -795,6 +795,68 @@ def _mark_current(path):
         pass
 
 
+_MARK = "LETU-TASK-SLOT:"
+_TASK_MAX = 12
+
+
+def _install_main_task():
+    """把 /main.py 装进任务槽（与 boot.py 的 _install 同一口径）。
+
+    蓝牙直连上传写的是 /main.py，收尾的 Ctrl-D 只会走 _start_main_bg() 直接
+    exec，根本经过 boot.py —— 于是"传完没蜂鸣、/task 里也没有槽位"，用户
+    看到的是一份跑起来的程序却没有对应任务。这里把装槽位这一步补上，
+    让"占槽位 + 蜂鸣 + 跑起来"在同一次上传里完成，不用重启、不断蓝牙。
+
+    返回装好的任务号；不是任务程序就返回 None（行为与 boot.py 一致）。
+    """
+    try:
+        src = open("/main.py").read()
+    except Exception:
+        return None
+    n = 0
+    for line in src.split("\n"):
+        if line.startswith("# " + _MARK):
+            try:
+                n = int(line.split(":", 1)[1].strip())
+            except Exception:
+                n = 0
+            break
+    if n < 1 or n > _TASK_MAX:
+        return None
+    p = "/task/t%d.py" % n
+    try:
+        try:
+            os.mkdir("/task")
+        except Exception:
+            pass
+        f = open(p, "w")
+        f.write(src)
+        f.close()                      # 必须关，否则内容还在缓存里
+        f = open(p)
+        back = f.read()
+        f.close()
+        if back != src:                # 按内容回读比对，中文多字节也不会误判
+            _btlog("install verify fail t%d" % n)
+            return None
+        try:
+            os.remove("/main.py")
+        except Exception:
+            pass
+        f = open("/cur_task.txt", "w")
+        f.write(str(n))
+        f.close()
+        try:
+            import menu
+            menu.beep("done")          # 三声上扬：上传成功、已进槽位
+        except Exception:
+            pass
+        _btlog("install ok t%d %dB" % (n, len(src)))
+        return n
+    except Exception as e:
+        _btlog("install fail %r" % (e,))
+        return None
+
+
 def _start_main_bg():
     """/main.py 丢后台线程跑，绝不重启 —— 一重启蓝牙就断，米思齐立刻没数据。
 
@@ -804,7 +866,18 @@ def _start_main_bg():
     global _main_bg_on, _upload_done
     if _main_bg_on:
         return True
-    src, path = _pick_program()
+    # 先装槽位：/main.py 带 "# LETU-TASK-SLOT:N" 就落成 /task/tN.py 并蜂鸣，
+    # 让屏幕上"程序应用"里立刻多出这个任务；不是任务程序则原样返回。
+    _slot = None
+    try:
+        _slot = _install_main_task()
+    except Exception:
+        _slot = None
+    if _slot:
+        # 直接用刚装好的那一槽，避免 /task 里多个文件 mtime 同秒时挑错。
+        src, path = open("/task/t%d.py" % _slot).read(), "/task/t%d.py" % _slot
+    else:
+        src, path = _pick_program()
     if src is None:
         _btlog("main: 没找到程序")
         return False
