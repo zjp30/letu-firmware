@@ -4,3 +4,6 @@ _ask.bat
 
 # 改动前的原始文件备份，不入库
 _bak_ble/
+
+dist/Letu_S3_lib_2026*.bin
+dist/vfs_before_*.img
