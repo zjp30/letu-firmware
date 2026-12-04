@@ -121,45 +121,32 @@ def _tone(freq, ms):
             pass
 
 
-_BEEP_GAP = 350          # 两次"按键音"的最小间隔，短于此的重复按下按抖动处理
-_last_beep_ms = 0
-
-
 def beep(kind="press"):
     """press=单短声  ok=两声上扬  back=两声下沉；音量按 VOL 档"""
-    global _last_beep_ms
     if VOL <= 0:
         beep_off()
         return
-    # 打开串口时浏览器会拨 DTR/RTS，GPIO0（就是"上"键）会被拉低两次，
-    # 每一下都当成一次按键 —— 于是"响两声"、光标顺手跳两格。
-    # 人的手不可能在 350ms 内连点两下上下键，这里把这两下并成一声。
-    if kind == "press":
-        _now = time.ticks_ms()
-        if time.ticks_diff(_now, _last_beep_ms) < _BEEP_GAP:
-            return
-        _last_beep_ms = _now
     try:
         if kind == "ok":
-            _tone(2100, 34)
-            time.sleep_ms(19)
-            _tone(2700, 34)
+            _tone(2100, 45)
+            time.sleep_ms(25)
+            _tone(2700, 45)
         elif kind == "back":
-            _tone(1400, 45)
-            time.sleep_ms(30)
-            _tone(1000, 52)
+            _tone(1400, 60)
+            time.sleep_ms(40)
+            _tone(1000, 70)
         elif kind == "abort":              # 中断提示音：三声低沉、节奏快，与普通返回区分
             for _ in range(3):
-                _tone(1000, 49)
-                time.sleep_ms(26)
+                _tone(1000, 65)
+                time.sleep_ms(35)
         elif kind == "done":               # 上传/刷机成功：三声上扬（滴-滴-滴↗）
-            _tone(1800, 52)
-            time.sleep_ms(34)
-            _tone(2200, 52)
-            time.sleep_ms(34)
-            _tone(2700, 68)
+            _tone(1800, 70)
+            time.sleep_ms(45)
+            _tone(2200, 70)
+            time.sleep_ms(45)
+            _tone(2700, 90)
         else:
-            _tone(2500, 28)
+            _tone(2500, 20)
     except Exception:
         pass
     finally:
@@ -331,25 +318,14 @@ def icon_task_no(n):
 
 
 class Keys:
-    # 上电/复位后这段时间内一律不认键：米思齐上传完会拉 EN/RTS 复位，
-    # 期间 GPIO0（BOOT，也就是"上"键）会被拉低一两次，200ms 的构造延迟挡不住，
-    # 结果就是复位后光标自己从「运行任务」往下跑两格，落到「蓝牙下载」上。
-    ARM_MS = 800
-    # 两次"新的按下"之间的最小间隔：开串口时 DTR/RTS 会把 GPIO0 拉低两次，
-    # 第二下如果也算数，光标就跟着跳两格。这个窗口专治这种电气抖动。
-    NAV_LOCK = 300
-
     def __init__(self):
         self.up = Pin(KEY_UP, Pin.IN, Pin.PULL_UP)
         self.dn = Pin(KEY_DN, Pin.IN, Pin.PULL_UP)
         self.ok = Pin(KEY_OK, Pin.IN, Pin.PULL_UP)
-        # 原来这里 sleep 200ms 等 strapping 结束，但那 200ms 全落在"屏幕还没画"
-        # 的窗口里，白屏时间被拉长。按键误判已经由下面的 ARM_MS=800 兜住，
-        # 这里不必再等。
-        self._boot = time.ticks_ms()
+        # 上电 200ms 内不采样，避开 GPIO0/46 的 strapping 判定
+        time.sleep_ms(200)
         self._t = {}
         self._last = {}
-        self._navAt = 0
         self._ok_block = False
         self.last = None
 
@@ -359,9 +335,6 @@ class Keys:
             if name not in self._t:
                 self._t[name] = now
                 self._last[name] = now
-                if time.ticks_diff(now, self._navAt) < self.NAV_LOCK:
-                    return False          # 电气抖动，第二下不算
-                self._navAt = now
                 return True
             if (time.ticks_diff(now, self._t[name]) > REPEAT_DELAY and
                     time.ticks_diff(now, self._last[name]) >= REPEAT_RATE):
@@ -383,13 +356,6 @@ class Keys:
     def poll(self):
         """返回 'up' / 'dn' / 'ok' / 'back'（长按确定=返回） 或 None"""
         now = time.ticks_ms()
-        # 上电/复位后的 ARM_MS 窗口里清空按键状态、不产生任何事件：
-        # GPIO0 被外部复位时序拉低时不能当成"上"，否则光标会自己跑。
-        if time.ticks_diff(now, self._boot) < self.ARM_MS:
-            self._t.clear()
-            self._last.clear()
-            self._ok_block = True
-            return None
         if self._nav("up", self.up.value() == 0, now):
             beep("press")
             return "up"
@@ -473,14 +439,10 @@ class GridView:
 
     PER = 4
 
-    def __init__(self, items, title=None, right=None, live_right=True):
+    def __init__(self, items, title=None, right=None):
         self.items = items
         self.title = title
         self.right = right
-        # live_right=False：空闲 tick 不去局部刷右侧状态。
-        # 主菜单标题「LetuRobot」几乎占满左半屏，右侧只剩十几像素，
-        # 那块每 500ms 刷一次既容易擦到标题、又没什么信息量，直接不刷。
-        self.live_right = live_right
         self.sel = 0
 
     def draw(self, oled):
@@ -496,20 +458,12 @@ class GridView:
                 # 主菜单右上角的 "BLE ON/OFF" 才能跟着蓝牙开关实时变，不必重启。
                 _r = self.right() if callable(self.right) else self.right
                 if _r:
-                    # ASCII 在 framebuf 里每字符实占 8px（不是 6），按真实宽度右对齐，
-                    # 右边留 2px。否则 "BLE OFF" 这种长串会顶出屏幕右沿被裁。
-                    _rw = 0
-                    for _c in _r:
-                        _rw += 8 if ord(_c) < 0x80 else 12
-                    _rx = 128 - _rw - 2
-                    if _rx < 60:          # 60 之前是标题「LetuRobot」的地盘
-                        _rx = 60
-                    self._right_x0 = _rx
-                    oled.ctext(_r, _rx, 0, 1, 12)
+                    rw = oled.cwidth(_r, 12)
+                    oled.ctext(_r, 121 - rw, 0, 1, 12)
             pgs = (n + self.PER - 1) // self.PER
             if pgs > 1:
                 s = "%d/%d" % (page + 1, pgs)
-                oled.text(s, 52, 1, 1)
+                oled.text(s, 64 - 3 * len(s), 1, 1)
             oled.hline(0, 11, 128, 1)
             top = 12
         ch = (64 - top) // 2
@@ -562,39 +516,11 @@ class GridView:
             return
         if not _r:
             return
-        # 状态没变就不重画：draw_right 最后要 oled.show()，一屏 1KB 走 I2C
-        # 要十几毫秒，500ms 一次全屏刷会把 BLE 服务线程挤得一顿一顿。
-        if getattr(self, "_last_right", None) == _r:
-            return
-        self._last_right = _r
         try:
-            # 擦除区不能再写死从 52 起：主菜单标题「LetuRobot」跑到 x=58，
-            # 从 52 擦会把末尾的 t 抹掉，而重画只从 85 往后，t 就再也回不来。
-            # 现在按本次要画的串宽算出左边界，并压一条 60 的红线。
-            _rw = 0
-            for _c in _r:
-                _rw += 8 if ord(_c) < 0x80 else 12
-            rx = 128 - _rw - 2
-            if rx < 60:
-                rx = 60
-            _n = len(self.items)
-            _pgs = (_n + self.PER - 1) // self.PER
-            x0 = rx
-            # 任务号从 9 变 10 时整串会变宽、左边界左移，只按"这一帧"的宽度擦
-            # 会漏掉上一帧更靠左的那一截，屏幕上就是数字左端有残影。
-            # 记住上一次的起点，取两者靠左的那个，一次擦干净。
-            _prev = getattr(self, "_right_x0", None)
-            if _prev is not None and _prev < x0:
-                x0 = _prev
-            self._right_x0 = rx
-            if _pgs > 1:              # 有页码时页码区一并擦掉重画
-                x0 = 51 if x0 > 51 else x0
-            oled.fill_rect(x0, 0, 128 - x0, 11, 0)
-            if _pgs > 1:
-                _pg = self.sel // self.PER
-                _s = "%d/%d" % (_pg + 1, _pgs)
-                oled.text(_s, 52, 1, 1)
-            oled.ctext(_r, rx, 0, 1, 12)
+            # 分页 "n/m" 最左到 x=55（3 字符），从 76 开始擦不会碰它
+            oled.fill_rect(76, 0, 46, 11, 0)
+            rw = oled.cwidth(_r, 12)
+            oled.ctext(_r, 121 - rw, 0, 1, 12)
             oled.show()
         except Exception:
             pass
@@ -716,14 +642,6 @@ def ble_download():
     # 先把页面画出来再去开蓝牙：start() 首次要等 2 秒广播才真出包，
     # 先画图的话点是秒进，不会给人"点了没反应"的感觉。
     _show(False)
-    # 进页面先把上一轮的上传完成标志清干净：这个标志不复位的话，
-    # 第二次点「蓝牙下载」页面会一进来就判"已传完"，秒退回四宫格，
-    # 米思齐那边还以为连着，第二个文件怎么写都到不了板子上。
-    try:
-        ble_repl._upload_done = False
-        ble_repl._last_slot = 0
-    except Exception:
-        pass
     try:
         if not ble_repl.start_service():
             time.sleep_ms(500)
@@ -738,7 +656,6 @@ def ble_download():
     # 长按 D46 只是手动退出这一页，同样不关蓝牙 —— 关蓝牙只有两条路：
     # 米思齐页面点「断开」，或菜单「系统设置 → 蓝牙调试 → 关闭」。
     shown = False
-    uploaded = False
     svc_was_on = bool(getattr(ble_repl, "_svc_on", False))
     while True:
         try:
@@ -746,7 +663,6 @@ def ble_download():
                 ble_repl._upload_done = False
                 # 不再先画"上传完成"再等 700ms：来回切屏反而不流畅，
                 # 直接退回四宫格，光标落在左上角「运行任务」。
-                uploaded = True
                 try:
                     pages["prog"].sel = 0
                 except Exception:
@@ -769,12 +685,8 @@ def ble_download():
                     break
         except Exception:
             break
-        # 100ms 一轮就够：这页只做两件事——看连接状态变没变、看长按。
-        # 以前 60ms 一轮，和 ble_repl 服务线程抢 CPU，配对刚连上时会顿一下。
-        time.sleep_ms(100)
-    # 上传完成 → 就地停在本页并把光标指到第 1 项「运行任务」（STAY 由 interact
-    # 消化，不退出到一级菜单）；长按退出/电脑断开 → 保持原光标（None）。
-    return "STAY:0" if uploaded else None
+        time.sleep_ms(60)
+    return None
 
 
 def sys_info():
@@ -864,7 +776,7 @@ def gyro_yaw():
     if letu is None:
         return MsgPage(["没有 letu 模块", "固件不对", "刷 LetuRobot 固件"])
     _letu_sensor_up(letu)
-    inv = gyro_flipped()          # C 侧 gyro_init(1) 才是倒置
+    inv = not gyro_flipped()
     try:
         letu.auto_bias(True)
         r = letu.gyro_init(inv)
@@ -925,7 +837,7 @@ def show_yaw():
     if letu is None:
         return MsgPage(["没有 letu 模块"])
     _letu_sensor_up(letu)
-    inv = gyro_flipped()          # C 侧 gyro_init(1) 才是倒置
+    inv = not gyro_flipped()
     try:
         letu.auto_bias(True)
         r = letu.gyro_init(inv)
@@ -964,7 +876,7 @@ def gyro_flipped():
         f.close()
         return s.strip() == "1"
     except Exception:
-        return True        # 没存过就是倒置：本板 MPU6050 贴在底面，出厂即倒装
+        return False
 
 
 def set_flip(v):
@@ -980,15 +892,10 @@ def set_flip(v):
 def flip_page():
     """修改数据 → 陀螺倒置：两格选，标题右边显示当前状态。"""
     cur = gyro_flipped()
-    pg = GridView([
+    return GridView([
         ("正装", icon_box, (lambda: _flip_pick(False))),
         ("倒置", icon_box, (lambda: _flip_pick(True))),
     ], "陀螺仪方向", "当前" + ("倒置" if cur else "正装"))
-    try:
-        pg.sel = 1 if cur else 0      # 光标直接停在当前那一格
-    except Exception:
-        pass
-    return pg
 
 
 def _flip_pick(v):
@@ -996,7 +903,7 @@ def _flip_pick(v):
     letu = _letu()
     if letu:
         try:
-            letu.gyro_invert(v)         # C 侧 s_gz_inv：1 = 倒置
+            letu.gyro_invert(not v)     # 倒置 → C 侧 s_gz_inv=False
             letu.yaw_reset(0.0)
         except Exception:
             pass
@@ -1134,18 +1041,6 @@ def task_exists(n):
         return False
 
 
-def cur_task_name():
-    """标题栏右侧显示"当前选中的是哪个任务文件"。
-
-    以前这个位置印的是 BLE 状态（BLE ON/--/OFF），可它紧挨着「选择任务」，
-    看起来更像"当前是哪个程序"，容易误导。现在统一显示任务名：
-    积木里填了 4 字备注就用备注，没填就显示"任务N"。
-    """
-    n = cur_task()
-    lab = task_label(n)
-    return lab if lab else "任务%d" % n
-
-
 def choose_task(n):
     set_cur_task(n)
     return "PARENT:0"        # 跳回上一页，并把光标停在“运行任务”(第1项)上，方便直接按确定
@@ -1264,7 +1159,7 @@ def run_task():
             st["done"] = True
 
         while not st["done"]:
-            time.sleep_ms(30)
+            time.sleep_ms(20)
         try:
             letu.abort(False)              # 任务结束就关掉监视，之后长按 BOOT 只当"上"键
         except Exception:
@@ -1393,10 +1288,10 @@ def _boot_display():
     注意：这个 port 的 I2C 对象没有 deinit()，重建 = 直接再构造一个。
     返回 (i2c, attempt, cost_ms)"""
     t0 = time.ticks_ms()
-    time.sleep_ms(50)                  # 面板上电稳定（软复位兜底，不用死等）
+    time.sleep_ms(120)                 # 面板上电稳定（软复位兜底，不用死等）
     i2c = None
     attempt = 0
-    for attempt in range(1, 21):
+    for attempt in range(1, 31):
         try:
             if i2c is None:
                 i2c = I2C(0, scl=Pin(I2C_SCL), sda=Pin(I2C_SDA), freq=400000)
@@ -1410,7 +1305,7 @@ def _boot_display():
             except Exception:
                 pass
             i2c = None
-        time.sleep_ms(6)
+        time.sleep_ms(50)
     cost = time.ticks_diff(time.ticks_ms(), t0)
     _blog("oled attempt=%d cost=%dms ok=%s" % (attempt, cost, i2c is not None))
     if i2c is None:
@@ -1426,7 +1321,7 @@ def make_home():
         ("内置测试", icon_test, None),
         ("修改数据", icon_data, None),
         ("系统设置", icon_sys, None),
-    ], "LetuRobot", lambda: "BLE " + _ble_state(), live_right=False)
+    ], "LetuRobot", lambda: "BLE " + _ble_state())
 
 
 def run():
@@ -1443,16 +1338,16 @@ def run():
     except Exception:
         pass
     # 冷上电时面板可能没吃到第一遍初始化命令，隔一下再补一遍（重复发无害）
-    time.sleep_ms(10)
+    time.sleep_ms(30)
     try:
         _seq = sh1106._CMD_INIT_SH1106 if OLED_CTRL == "sh1106" else sh1106._CMD_INIT_SSD1306
         if OLED_CTRL == "sh1106":
             # 0xE2 = SH1106 软件复位：让面板状态机重跑一次内部 POR。
             oled._cmd(0xE2)
-            time.sleep_ms(35)
+            time.sleep_ms(80)
         for _c in _seq:
             oled._cmd(_c)
-        time.sleep_ms(10)
+        time.sleep_ms(20)
     except Exception:
         pass
     # 之后 1.5 秒内每 100ms 补一次"点亮"命令 + 重绘当前帧。
@@ -1465,6 +1360,7 @@ def run():
         pass
     load_vol()                       # 恢复上次的音量档
     beep_off()
+    beep("press")                    # 开机提示音：冷上电、软复位进来都响一声
     print("[menu] %s %s @%s 汉字源=%s 音量=%s oled尝试=%d/%dms" % (VER, OLED_CTRL, hex(OLED_ADDR),
                                                   "cn_font" if sh1106._CN else "HZK12", VOL_NAMES[VOL],
                                                   _att, _cost))
@@ -1473,7 +1369,6 @@ def run():
 
     def _task_choose_page():
         items = []
-        nums = []
         for i in range(1, TASK_MAX + 1):
             if task_exists(i):
                 # 图标固定是“方框里显示任务序号 N”；文字默认“任务N”，
@@ -1481,18 +1376,9 @@ def run():
                 lab = task_label(i)
                 items.append((lab if lab else "任务%d" % i, icon_task_no(i),
                               (lambda n=i: choose_task(n))))
-                nums.append(i)
         if not items:
             return MsgPage(["还没有任务程序", "用 蓝牙下载 传进来"])
-        g = GridView(items, "选择任务", "当前%d" % cur_task())
-        # 光标默认落在"当前任务"上：刚传完新程序进来，第一下确定就能跑它，
-        # 不用再从第一项往下翻。当前任务不在列表里（文件被删）就退回第一项。
-        try:
-            c = cur_task()
-            g.sel = nums.index(c) if c in nums else 0
-        except Exception:
-            pass
-        return g
+        return GridView(items, "选择任务", "当前%d" % cur_task())
 
     pages = {
         "prog": GridView([
@@ -1500,7 +1386,7 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "%d BLE %s" % (cur_task(), _ble_state())),
+        ], "程序应用", lambda: "BLE " + _ble_state()),
         "test": GridView([
             ("编码器", icon_data, None),
             ("陀螺仪", icon_info, gyro_yaw),
@@ -1546,8 +1432,6 @@ def run():
         if time.ticks_diff(now, _ble_tick_last[0]) < 500:
             return
         _ble_tick_last[0] = now
-        if not getattr(pg, "live_right", True):
-            return
         try:
             pg.draw_right(oled)
         except Exception:
@@ -1561,7 +1445,7 @@ def run():
             if not key:
                 _panel_retry_tick()
                 _ble_tick(pg)
-                time.sleep_ms(30)
+                time.sleep_ms(20)
                 continue
             if key == "back":
                 return None
@@ -1576,13 +1460,6 @@ def run():
                 if not cb:
                     continue
                 r = cb()
-                if isinstance(r, str) and r.startswith("STAY"):
-                    # 子页要求"别退出去，就地停在这一项"（蓝牙下载完要停在
-                    # 「运行任务」）。以前只能 return None，父层会重绘成上一页，
-                    # 屏幕上就变成退出到一级菜单、四宫格光标还停在「蓝牙下载」。
-                    apply_sel(pg, r)
-                    pg.draw(oled)
-                    continue
                 if isinstance(r, str) and r.startswith("PARENT"):
                     return r                 # 冒泡给上一层，由它设光标
                 if r is None:
@@ -1590,7 +1467,7 @@ def run():
                 elif isinstance(r, MsgPage):
                     r.draw(oled)
                     while not k.poll():
-                        time.sleep_ms(30)
+                        time.sleep_ms(20)
                     pg.draw(oled)
                 else:                        # 子页面（列表 / 四宫格）
                     back = interact(r)
@@ -1606,7 +1483,7 @@ def run():
             if not key:
                 _panel_retry_tick()
                 _ble_tick(pg)
-                time.sleep_ms(30)
+                time.sleep_ms(20)
                 continue
             if key == "up":
                 pg.move(-1)
@@ -1615,12 +1492,7 @@ def run():
                 pg.move(1)
                 pg.draw(oled)
             elif key == "ok":
-                sub = pages[("prog", "test", "data", "sys")[pg.sel]]
-                # 进「程序应用」一律从第 1 格「运行任务」起步：这页之前如果停在
-                # 「蓝牙下载」，上传完复位再进来就会直接落在那一格上。
-                if sub is pages["prog"]:
-                    sub.sel = 0
-                interact(sub)
+                interact(pages[("prog", "test", "data", "sys")[pg.sel]])
                 pg.draw(oled)
 
     # 刚上传完程序：进“程序应用”四宫格，光标直接停在第一格「运行任务」，
