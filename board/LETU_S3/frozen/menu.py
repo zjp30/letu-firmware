@@ -766,6 +766,218 @@ def _letu_sensor_up(letu):
             pass
 
 
+def _grid2x2(y0=14):
+    """四宫格：中间一竖一横。y0 = 标题栏分隔线下面第一行（默认 14）。"""
+    oled.vline(63, y0, 64 - y0, 1)
+    oled.hline(0, y0 + (64 - y0) // 2, 128, 1)
+
+
+def _cell_xy(i, y0=14):
+    """第 i 格（0 左上 / 1 右上 / 2 左下 / 3 右下）里文字的起始坐标。"""
+    return (2 if i % 2 == 0 else 66), (y0 + 1 if i < 2 else y0 + 1 + (64 - y0) // 2)
+
+
+def _title(left, right=""):
+    """统一标题栏：左边标题、右边小字，下方一条分隔线。"""
+    oled.ctext(left, 2, 0, 1, 12)
+    if right:
+        oled.ctext(right, 126 - len(right) * 6, 0, 1, 12)
+    oled.hline(0, 13, 128, 1)
+
+
+def enc_test():
+    """内置测试 → 编码器：M1~M4 编码值四宫格实时显示。确定键清零，长按返回。"""
+    lu = _letu()
+    if lu is None:
+        return MsgPage(["没有 letu 模块", "固件不对"])
+    _letu_sensor_up(lu)
+    try:
+        lu.enc_reset()               # 进页面先归零，学生看的是“从进页面起转了多少”
+    except Exception:
+        pass
+    while True:
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            return None
+        if key == "ok":
+            try:
+                lu.enc_reset()
+                beep("press")
+            except Exception:
+                pass
+        try:
+            enc = lu.enc4()
+        except Exception:
+            enc = (0, 0, 0, 0)
+        oled.fill(0)
+        _title("编码器", "OK清零")
+        _grid2x2()
+        for i in range(4):
+            cx, cy = _cell_xy(i)
+            oled.text("M%d" % (i + 1), cx, cy + 1, 1)
+            s = "%d" % enc[i]
+            if len(s) > 7:           # 7 位以上右截断，保证不越格
+                s = s[-7:]
+            oled.ctext(s, cx + 62 - len(s) * 6, cy + 10, 1, 12)
+        oled.show()
+        time.sleep_ms(60)
+
+
+def light_test():
+    """内置测试 → 光电：A/B 两组各一页四宫格，每格 最大值 H / 最小值 L / 实时归一化值。
+
+    上下键翻 A、B 组，确定键重读 /light_cal.json 的标定值，长按返回。
+    归一化公式和 motorrun.GetLightVal 完全一致：(raw-lo)*100/(hi-lo)，夹到 0~100。"""
+    lu = _letu()
+    if lu is None:
+        return MsgPage(["没有 letu 模块", "固件不对"])
+    _letu_sensor_up(lu)
+    try:
+        import motorrun
+    except Exception:
+        motorrun = None
+    page = 0
+    while True:
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            return None
+        if key == "up" or key == "dn":
+            page = 1 - page
+        elif key == "ok":
+            if motorrun:
+                try:
+                    motorrun._load()
+                    beep("press")
+                except Exception:
+                    pass
+        try:
+            raw = lu.light4(page)
+        except Exception:
+            raw = (-1, -1, -1, -1)
+        cal = None
+        if motorrun:
+            try:
+                cal = motorrun._cal["B" if page else "A"]
+            except Exception:
+                cal = None
+        oled.fill(0)
+        _title("光电 %s组" % ("A" if page == 0 else "B"), "OK重读")
+        _grid2x2()
+        for i in range(4):
+            cx, cy = _cell_xy(i)
+            oled.text("%s%d" % ("AB"[page], i + 1), cx, cy + 1, 1)
+            r = raw[i]
+            if cal and len(cal) > i:
+                lo, hi = cal[i]
+            else:
+                lo, hi = 0, 4095
+            span = hi - lo
+            if r < 0:
+                nv = -1
+            elif span <= 0:
+                nv = 0
+            else:
+                nv = int((r - lo) * 100 // span)
+                if nv < 0:
+                    nv = 0
+                elif nv > 100:
+                    nv = 100
+            s = "--" if nv < 0 else "%d" % nv
+            oled.ctext(s, cx + 62 - len(s) * 6, cy + 1, 1, 12)
+            oled.ctext("H%d L%d" % (hi, lo), cx, cy + 12, 1, 12)
+        oled.show()
+        time.sleep_ms(80)
+
+
+def motor_test():
+    """内置测试 → 马达：先提示悬空，确定后四电机 0→100→0→-100→0 循环，四宫格速度条。
+
+    速度沿斜坡走（每 50ms 变 4），一个完整周期约 5 秒。确定键中途复位归零，长按返回。"""
+    lu = _letu()
+    if lu is None:
+        return MsgPage(["没有 letu 模块", "固件不对"])
+    MsgPage(["电机自动测试", "请把小车悬空！", "确定开始", "长按返回"]).draw(oled)
+    while True:
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            return None
+        if key == "ok":
+            break
+        time.sleep_ms(20)
+    # 和 motorrun 保持同一套方向：M1/M3 正向、M2/M4 反向（右侧镜像安装）
+    try:
+        lu.dir(1, 1)
+        lu.dir(2, 0)
+        lu.dir(3, 1)
+        lu.dir(4, 0)
+    except Exception:
+        pass
+    beep("press")
+    spd = 0
+    step = 4
+    ph = 0          # 0 正向升 / 1 正向降 / 2 反向升 / 3 反向降
+    try:
+        while True:
+            key = KEYS.poll() if KEYS else None
+            if key == "back":
+                break
+            if key == "ok":
+                spd = 0
+                ph = 0
+            if ph == 0:
+                spd += step
+                if spd >= 100:
+                    spd = 100
+                    ph = 1
+            elif ph == 1:
+                spd -= step
+                if spd <= 0:
+                    spd = 0
+                    ph = 2
+            elif ph == 2:
+                spd -= step
+                if spd <= -100:
+                    spd = -100
+                    ph = 3
+            else:
+                spd += step
+                if spd >= 0:
+                    spd = 0
+                    ph = 0
+            for m in range(1, 5):
+                try:
+                    lu.motor(m, spd)
+                except Exception:
+                    pass
+            oled.fill(0)
+            _title("马达测试", "%d%%" % spd)
+            _grid2x2()
+            for i in range(4):
+                cx, cy = _cell_xy(i)
+                oled.text("M%d" % (i + 1), cx, cy + 1, 1)
+                vs = "%d" % spd
+                oled.ctext(vs, cx + 62 - len(vs) * 6, cy + 1, 1, 12)
+                bx = cx + 2
+                bw = 58
+                mid = bx + bw // 2
+                by = cy + 11
+                oled.rect(bx, by, bw, 6, 1)
+                oled.vline(mid, by, 6, 1)          # 中间 0 刻度
+                w = (spd if spd >= 0 else -spd) * (bw // 2) // 100
+                if w > 0:
+                    if spd > 0:
+                        oled.fill_rect(mid + 1, by + 1, w, 4, 1)
+                    else:
+                        oled.fill_rect(mid - w, by + 1, w, 4, 1)
+            oled.show()
+            time.sleep_ms(50)
+    finally:
+        try:
+            lu.stop()                             # 不管怎么退出，四路一律刹停
+        except Exception:
+            pass
+    return None
+
 def gyro_yaw():
     """内置测试 → 陀螺仪：直接用固件 C 层的 letu.yaw()。
 
@@ -1388,10 +1600,10 @@ def run():
             ("蓝牙调试", icon_ble, ble_page),
         ], "程序应用", lambda: "BLE " + _ble_state()),
         "test": GridView([
-            ("编码器", icon_data, None),
+            ("编码器", icon_data, enc_test),
             ("陀螺仪", icon_info, gyro_yaw),
-            ("光电", icon_light, None),
-            ("马达", icon_play, None),
+            ("光电", icon_light, light_test),
+            ("马达", icon_play, motor_test),
         ], "内置测试", lambda: "BLE " + _ble_state()),
         "data": GridView([
             ("陀螺仪", icon_info, gyro_page),
