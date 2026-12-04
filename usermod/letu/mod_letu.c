@@ -1235,6 +1235,217 @@ static mp_obj_t letu_abort(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_abort_obj, 0, 1, letu_abort);
 
+/* ---------------- 按键：左键 D48 / 右键 D46 ----------------
+ * 与 menu.py 的 KEY_DN=48 / KEY_OK=46 一致（上拉，按下为低）。
+ * 独立 5ms 轮询任务，只读电平：不打中断、不改电平，所以和菜单并行读同一
+ * GPIO 不冲突；也不占 VM 主线程，学生程序里调用是纯查表，几个 us 返回。
+ *
+ * 事件语义：
+ *   click   释放后 350ms 内没有第二击才置位 —— 双击时不会误报单击
+ *   double  第二击按下时置位
+ *   hold    按住满 600ms 立即置位（只报一次，其后的释放不再产生 click）
+ */
+#define KEY_L_PIN           48
+#define KEY_R_PIN           46
+#define KEY_PERIOD_MS       5
+#define KEY_DEBOUNCE_TICKS  (20 / KEY_PERIOD_MS)   /* 20ms 去抖 */
+#define KEY_HOLD_US         (600 * 1000)
+#define KEY_DBL_US          (350 * 1000)
+
+#define KEY_EV_CLICK        0x01
+#define KEY_EV_DOUBLE       0x02
+#define KEY_EV_HOLD         0x04
+#define KEY_EV_ANY          0x07
+
+typedef struct {
+    int     pin;
+    volatile uint8_t evt;      /* 待取事件位 */
+    uint8_t dbc;               /* 去抖计数 */
+    bool    raw;               /* 去抖后的稳定状态，true=按下 */
+    bool    hold_fired;
+    bool    click_pending;
+    bool    arm_dbl;
+    bool    is_second;         /* 本次按下是双击的第二击 */
+    int64_t down_us;
+    int64_t rel_us;
+} key_t;
+
+static key_t s_keys[2] = {
+    { .pin = KEY_L_PIN },
+    { .pin = KEY_R_PIN },
+};
+static bool s_key_ready = false;
+static portMUX_TYPE s_key_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void key_scan(int64_t now)
+{
+    for (int i = 0; i < 2; i++) {
+        key_t *k = &s_keys[i];
+        bool down = (gpio_get_level((gpio_num_t)k->pin) == 0);
+
+        if (down != k->raw) {
+            if (++k->dbc >= KEY_DEBOUNCE_TICKS) {
+                k->dbc = 0;
+                k->raw = down;
+                if (down) {
+                    /* 按下沿 */
+                    if (k->arm_dbl && (now - k->rel_us) <= KEY_DBL_US) {
+                        taskENTER_CRITICAL(&s_key_mux);
+                        k->evt |= KEY_EV_DOUBLE;
+                        taskEXIT_CRITICAL(&s_key_mux);
+                        k->arm_dbl = false;
+                        k->click_pending = false;
+                        k->is_second = true;
+                    } else {
+                        k->is_second = false;
+                    }
+                    k->down_us = now;
+                    k->hold_fired = false;
+                } else {
+                    /* 释放沿 */
+                    k->rel_us = now;
+                    if (!k->hold_fired && !k->is_second) {
+                        k->click_pending = true;
+                        k->arm_dbl = true;
+                    }
+                    k->is_second = false;
+                }
+            }
+        } else {
+            k->dbc = 0;
+        }
+
+        if (k->raw) {
+            if (!k->hold_fired && (now - k->down_us) >= KEY_HOLD_US) {
+                taskENTER_CRITICAL(&s_key_mux);
+                k->evt |= KEY_EV_HOLD;
+                taskEXIT_CRITICAL(&s_key_mux);
+                k->hold_fired = true;
+                k->click_pending = false;
+                k->arm_dbl = false;
+            }
+        } else if (k->click_pending && k->arm_dbl &&
+                   (now - k->rel_us) >= KEY_DBL_US) {
+            /* 双击窗口过去了，确认这是一次单击 */
+            taskENTER_CRITICAL(&s_key_mux);
+            k->evt |= KEY_EV_CLICK;
+            taskEXIT_CRITICAL(&s_key_mux);
+            k->click_pending = false;
+            k->arm_dbl = false;
+        }
+    }
+}
+
+static void letu_key_task(void *arg)
+{
+    (void)arg;
+    TickType_t last = xTaskGetTickCount();
+    const TickType_t period = pdMS_TO_TICKS(KEY_PERIOD_MS) > 0
+                              ? pdMS_TO_TICKS(KEY_PERIOD_MS) : 1;
+    for (;;) {
+        key_scan(esp_timer_get_time());
+        vTaskDelayUntil(&last, period);
+    }
+}
+
+static void key_init_once(void)
+{
+    if (s_key_ready) return;
+    s_key_ready = true;
+
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << KEY_L_PIN) | (1ULL << KEY_R_PIN),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < 2; i++) {
+        bool down = (gpio_get_level((gpio_num_t)s_keys[i].pin) == 0);
+        s_keys[i].evt = 0;
+        s_keys[i].dbc = 0;
+        s_keys[i].raw = down;
+        s_keys[i].hold_fired = down;   /* 启动时就按着，不当作长按 */
+        s_keys[i].click_pending = false;
+        s_keys[i].arm_dbl = false;
+        s_keys[i].is_second = false;
+        s_keys[i].down_us = now;
+        s_keys[i].rel_us = now;
+    }
+    xTaskCreatePinnedToCore(letu_key_task, "letu_key", 3072, NULL, 6, NULL, 0);
+}
+
+static int key_index_of(int pin)
+{
+    if (pin == KEY_L_PIN) return 0;
+    if (pin == KEY_R_PIN) return 1;
+    return -1;
+}
+
+static uint32_t key_kind_mask(mp_obj_t o)
+{
+    if (mp_obj_is_int(o)) return (uint32_t)mp_obj_get_int(o);
+    if (mp_obj_is_str(o)) {
+        const char *s = mp_obj_str_get_str(o);
+        if (!strcmp(s, "click") || !strcmp(s, "single")) return KEY_EV_CLICK;
+        if (!strcmp(s, "double")) return KEY_EV_DOUBLE;
+        if (!strcmp(s, "hold") || !strcmp(s, "long"))   return KEY_EV_HOLD;
+        if (!strcmp(s, "any"))   return KEY_EV_ANY;
+    }
+    return 0;
+}
+
+/* letu.key(pin, kind) -> bool
+ * pin : 48=左键 / 46=右键
+ * kind: "click" / "double" / "hold"（缺省=任意事件）
+ * 读到就消费掉，不会重复触发。 */
+static mp_obj_t letu_key(size_t n_args, const mp_obj_t *args)
+{
+    key_init_once();
+    int i = key_index_of((int)mp_obj_get_int(args[0]));
+    if (i < 0) return mp_const_false;
+
+    uint32_t mask = (n_args >= 2) ? key_kind_mask(args[1]) : KEY_EV_ANY;
+    if (!mask) return mp_const_false;
+
+    uint8_t got;
+    taskENTER_CRITICAL(&s_key_mux);
+    got = (uint8_t)(s_keys[i].evt & mask);
+    if (got) s_keys[i].evt &= (uint8_t)~mask;
+    taskEXIT_CRITICAL(&s_key_mux);
+    return mp_obj_new_bool(got != 0);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_key_obj, 1, 2, letu_key);
+
+/* letu.key_reset() 清掉残留事件，程序开头调一次，避免把菜单里按的键带进来 */
+static mp_obj_t letu_key_reset(void)
+{
+    key_init_once();
+    taskENTER_CRITICAL(&s_key_mux);
+    for (int i = 0; i < 2; i++) {
+        s_keys[i].evt = 0;
+        s_keys[i].click_pending = false;
+        s_keys[i].arm_dbl = false;
+        s_keys[i].is_second = false;
+        s_keys[i].hold_fired = s_keys[i].raw;
+        s_keys[i].down_us = esp_timer_get_time();
+    }
+    taskEXIT_CRITICAL(&s_key_mux);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_key_reset_obj, letu_key_reset);
+
+/* letu.key_level(pin) -> 0/1，原始电平，调线时用 */
+static mp_obj_t letu_key_level(mp_obj_t pin_in)
+{
+    key_init_once();
+    return mp_obj_new_int(gpio_get_level((gpio_num_t)mp_obj_get_int(pin_in)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(letu_key_level_obj, letu_key_level);
+
 /* ---------------- 模块表 ---------------- */
 static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_letu) },
@@ -1282,8 +1493,11 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_tick_hz),     MP_ROM_PTR(&letu_tick_hz_obj) },
     { MP_ROM_QSTR(MP_QSTR_i2c_probe),   MP_ROM_PTR(&letu_i2c_probe_obj) },
 
-    { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },
-    { MP_ROM_QSTR(MP_QSTR_SENSOR_MS),   MP_ROM_INT(SENSOR_PERIOD_MS) },
+    { MP_ROM_QSTR(MP_QSTR_key),         MP_ROM_PTR(&letu_key_obj) },
+    { MP_ROM_QSTR(MP_QSTR_key_reset),   MP_ROM_PTR(&letu_key_reset_obj) },
+    { MP_ROM_QSTR(MP_QSTR_key_level),   MP_ROM_PTR(&letu_key_level_obj) },
+
+    { MP_ROM_QSTR(MP_QSTR_ENC_PPR),     MP_ROM_INT(1040) },    { MP_ROM_QSTR(MP_QSTR_SENSOR_MS),   MP_ROM_INT(SENSOR_PERIOD_MS) },
     { MP_ROM_QSTR(MP_QSTR_M1),       MP_ROM_INT(1) },
     { MP_ROM_QSTR(MP_QSTR_M2),       MP_ROM_INT(2) },
     { MP_ROM_QSTR(MP_QSTR_M3),       MP_ROM_INT(3) },
