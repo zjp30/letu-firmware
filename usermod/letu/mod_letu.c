@@ -1268,9 +1268,9 @@ typedef struct {
     bool    is_second;         /* 本次按下是双击的第二击 */
     int64_t down_us;
     int64_t rel_us;
-} key_t;
+} letu_key_t;
 
-static key_t s_keys[2] = {
+static letu_key_t s_keys[2] = {
     { .pin = KEY_L_PIN },
     { .pin = KEY_R_PIN },
 };
@@ -1280,7 +1280,7 @@ static portMUX_TYPE s_key_mux = portMUX_INITIALIZER_UNLOCKED;
 static void key_scan(int64_t now)
 {
     for (int i = 0; i < 2; i++) {
-        key_t *k = &s_keys[i];
+        letu_key_t *k = &s_keys[i];
         bool down = (gpio_get_level((gpio_num_t)k->pin) == 0);
 
         if (down != k->raw) {
