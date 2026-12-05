@@ -75,11 +75,12 @@ class SR09:
         return v
 
     # ---------------- 温度 ----------------
-    def temp(self):
-        """模块自身温度，单位 ℃；失败返回 -1.0。"""
+    def temp(self, bits=12):
+        """模块自身温度，单位 ℃；bits: 9/10/11/12（0xC9/0xCA/0xCB/0xCC）。失败返回 -1.0。"""
+        cmd = {9: 0xC9, 10: 0xCA, 11: 0xCB, 12: 0xCC}.get(int(bits), 0xCC)
         self._speed(_SLOW)
         try:
-            self._cmd(0xCC)
+            self._cmd(cmd)
             time.sleep_ms(10)
             v = self._read16()
         except Exception:
@@ -90,6 +91,66 @@ class SR09:
         if v & 0x8000:               # 高 5 位为 1 = 负温
             return -((~v & 0xFFFF) + 1) * 0.0625
         return v * 0.0625
+
+    # ---------------- 配置类指令 ----------------
+    def denoise(self, code=0x70):
+        """电源降噪等级：0x70 电池(默认) / 0x71 USB / 0x73 开关电源 / 0x74 高噪音开关电源。
+        手册要求发完延时约 2 秒让模块完成配置，这里只等 50ms 就返回，调用方自己留时间。"""
+        self._speed(_SLOW)
+        try:
+            self._cmd(int(code) & 0xFF)
+            time.sleep_ms(50)
+            ok = True
+        except Exception:
+            ok = False
+        self._speed(_FAST)
+        return 0 if ok else -1
+
+    def led(self, on=True):
+        """板载 LED 状态显示：0xC0 打开 / 0xC1 关闭。"""
+        self._speed(_SLOW)
+        try:
+            self._cmd(0xC0 if on else 0xC1)
+            time.sleep_ms(20)
+            ok = True
+        except Exception:
+            ok = False
+        self._speed(_FAST)
+        return 0 if ok else -1
+
+    def sleep_mode(self, one_second=False):
+        """休眠等待时间：0xC5 = 1 秒 / 0xC4 = 5 秒（默认 5 秒）。"""
+        self._speed(_SLOW)
+        try:
+            self._cmd(0xC5 if one_second else 0xC4)
+            time.sleep_ms(20)
+            ok = True
+        except Exception:
+            ok = False
+        self._speed(_FAST)
+        return 0 if ok else -1
+
+    def set_addr(self, new_addr):
+        """把模块地址从当前改成 new_addr（7 位，如 0x68；8 位是 0xD0）。
+        序列：0x9A -> 0x92 -> 0x9E -> 新地址，每个间隔 1ms，最后一个等 100ms。"""
+        self._speed(_SLOW)
+        try:
+            for c in (0x9A, 0x92, 0x9E):
+                self._cmd(c)
+                time.sleep_ms(2)
+            self._cmd(int(new_addr) & 0xFF)
+            time.sleep_ms(120)
+            ok = True
+        except Exception:
+            ok = False
+        self._speed(_FAST)
+        if ok:
+            # 改完地址，缓存里这个对象就失效了
+            try:
+                _OBJ.pop(self.addr, None)
+            except Exception:
+                pass
+        return 0 if ok else -1
 
     # ---------------- 扫描 ----------------
     @staticmethod
@@ -129,8 +190,36 @@ def dist_mm(addr=0x74):
         return -1
 
 
-def temp(addr=0x74):
+def temp(addr=0x74, bits=12):
     try:
-        return _get(addr).temp()
+        return _get(addr).temp(bits)
     except Exception:
         return -1.0
+
+
+def denoise(addr=0x74, code=0x70):
+    try:
+        return _get(addr).denoise(code)
+    except Exception:
+        return -1
+
+
+def led(addr=0x74, on=True):
+    try:
+        return _get(addr).led(bool(on))
+    except Exception:
+        return -1
+
+
+def sleep_mode(addr=0x74, one_second=False):
+    try:
+        return _get(addr).sleep_mode(bool(one_second))
+    except Exception:
+        return -1
+
+
+def set_addr(old=0x74, new=0x68):
+    try:
+        return _get(old).set_addr(new)
+    except Exception:
+        return -1
