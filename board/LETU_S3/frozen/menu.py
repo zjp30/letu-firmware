@@ -1114,28 +1114,29 @@ _MDIR_FILE = "/motor_dir.json"
 
 
 def _mdir_load(which=0):
-    """轮子方向：0=正向 1=反向。which 0=左轮(M1/M3)、1=右轮(M2/M4)。"""
+    """轮子方向：0=正向 1=反向（和 motorrun._dir_load 同一个字段、同一套默认值）。
+    which 0=左轮(M1/M3) 默认正向、1=右轮(M2/M4) 默认反向（镜像安装，这样两轮一起前进）。"""
     try:
         import json
         with open(_MDIR_FILE) as f:
             d = json.load(f)
-        return 1 if d.get("left" if which == 0 else "right", 0) else 0
+        return 1 if d.get("left" if which == 0 else "right", 1 if which else 0) else 0
     except Exception:
-        return 0
+        return 1 if which else 0
 
 
 def _mdir_apply(lu, lrev, rrev):
     """下发左右轮方向（编码计数符号一起翻），并把两侧状态写进 flash。"""
     try:
-        # 左轮：正向位=dir 1 / 反向位=dir 0；右轮镜像安装，正向位=dir 0 / 反向位=dir 1
+        # 反向标记 rev = 1 - dir，左右完全对称：rev=1 -> dir=0，编码符号 -1
         lu.dir(1, 0 if lrev else 1)
         lu.dir(3, 0 if lrev else 1)
-        lu.dir(2, 1 if rrev else 0)
-        lu.dir(4, 1 if rrev else 0)
+        lu.dir(2, 0 if rrev else 1)
+        lu.dir(4, 0 if rrev else 1)
         lu.enc_sign(1, -1 if lrev else 1)
         lu.enc_sign(3, -1 if lrev else 1)
-        lu.enc_sign(2, 1 if rrev else -1)
-        lu.enc_sign(4, 1 if rrev else -1)
+        lu.enc_sign(2, -1 if rrev else 1)
+        lu.enc_sign(4, -1 if rrev else 1)
     except Exception:
         pass
     try:

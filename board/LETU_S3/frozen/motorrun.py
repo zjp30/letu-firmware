@@ -58,27 +58,31 @@ _DIR_FILE = "/motor_dir.json"
 
 
 def _dir_load(which=1):
-    """读 /motor_dir.json 里的“反向标记”，和屏幕「内置测试 → 马达 → 右轮反向」同一个字段：
-    0 = 正向（默认） / 1 = 反向。which: 0=左轮(M1/M3) / 1=右轮(M2/M4)。"""
+    """读 /motor_dir.json 里的“反向标记”，和屏幕「内置测试 → 马达 → 右轮反向」是同一个字段：
+    1 = 反向（右轮默认就是反向，这样两轮才一起前进） / 0 = 正向。
+    which: 0=左轮(M1/M3) 默认 0 正向 / 1=右轮(M2/M4) 默认 1 反向。"""
+    key = "right" if which else "left"
+    dflt = 1 if which else 0
     try:
         with open(_DIR_FILE) as f:
             d = json.load(f)
-        return 1 if d.get("right" if which else "left", 0) else 0
+        return 1 if d.get(key, dflt) else 0
     except Exception:
-        return 0
+        return dflt
 
 
 def _dir_save(rev, which=1):
-    """rev 是“是否反向”（0/1），原样存，两项互不覆盖。"""
+    """rev 是“是否反向”（0/1），原样存，左右两项互不覆盖。"""
     rev = 1 if rev else 0
     key = "right" if which else "left"
+    dflt = 1 if which else 0
     d = {}
     try:
         with open(_DIR_FILE) as f:
             d = json.load(f)
     except Exception:
         d = {}
-    if d.get(key, 0) == rev:
+    if d.get(key, dflt) == rev:
         return
     d[key] = rev
     try:
@@ -89,27 +93,32 @@ def _dir_save(rev, which=1):
 
 
 def setAllMotorDirections(m1, m2, m3, m4):
-    """m1..m4 是 dir 位（不是反向标记）。左轮正向位=1、右轮正向位=0（镜像安装）。
-    flash 里存的始终是“反向标记”，屏幕读的就是这一份。"""
+    """m1..m4 是 dir 位（不是反向标记）。右轮镜像安装：dir=0 是物理正向，默认就取 0。
+    flash 里统一存“反向标记” rev = 1 - dir，屏幕读的就是这一份。
+    只有 letu.dir() 负责改方向，run12 / _run12 / c_run12 内部一律不取反。"""
     letu.dir(1, m1)
     letu.dir(2, m2)
     letu.dir(3, m3)
     letu.dir(4, m4)
-    # 编码符号跟 dir 位配对：dir=1 记正、dir=0 记负
+    # 编码符号跟 dir 位配对：dir=1 记正、dir=0 记负（右侧镜像，默认 dir=0 -> -1）
     letu.enc_sign(1, 1 if m1 else -1)
     letu.enc_sign(3, 1 if m1 else -1)
     letu.enc_sign(2, 1 if m2 else -1)
     letu.enc_sign(4, 1 if m2 else -1)
-    _dir_save(0 if m1 else 1, 0)     # 左轮：dir=1 才是正向
-    _dir_save(1 if m2 else 0, 1)     # 右轮：dir=0 才是正向
+    _dir_save(0 if m1 else 1, 0)
+    _dir_save(0 if m2 else 1, 1)
 
 
 def setMotorDirection(motorNo, forward):
     letu.dir(motorNo, forward)
-    if motorNo == 2 or motorNo == 4:
+    if motorNo == 1 or motorNo == 3:
+        letu.enc_sign(1, 1 if forward else -1)
+        letu.enc_sign(3, 1 if forward else -1)
+        _dir_save(0 if forward else 1, 0)
+    elif motorNo == 2 or motorNo == 4:
         letu.enc_sign(2, 1 if forward else -1)
         letu.enc_sign(4, 1 if forward else -1)
-        _dir_save(forward)
+        _dir_save(0 if forward else 1, 1)
 
 
 # ---------------- 起步速度（最小 PWM 补偿） ----------------
@@ -165,10 +174,10 @@ def motorControl(motorNo, speed):
 # 哪一路物理反装只靠 letu.dir()（方向位）+ letu.enc_sign() 配对来纠正。
 # 方向也从 flash 取：板载菜单改过右轮方向，程序里不写方向也照样生效
 _load_tune()
-_LV = _dir_load(0)          # 左轮反向标记（0=正向）
-_RV = _dir_load(1)          # 右轮反向标记（0=正向）
-# flash 里存反标记，这里换算成 dir 位：左轮正向位=1、右轮正向位=0（镜像安装）
-setAllMotorDirections(0 if _LV else 1, 1 if _RV else 0, 0 if _LV else 1, 1 if _RV else 0)
+_LV = _dir_load(0)          # 左轮反向标记（默认 0 正向）
+_RV = _dir_load(1)          # 右轮反向标记（默认 1 反向：镜像安装，这样两轮一起前进）
+# 反向标记 -> dir 位（rev = 1 - dir）
+setAllMotorDirections(0 if _LV else 1, 0 if _RV else 1, 0 if _LV else 1, 0 if _RV else 1)
 
 # ---------------- 蜂鸣器 ----------------
 def MC_SPEAKER(msec=100, times=1):
