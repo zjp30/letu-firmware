@@ -2147,12 +2147,19 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
 
     int64_t s1 = c_enc_get(0), s2 = c_enc_get(1);
     float e = 0, i = 0, last = 0;
+    int64_t tStart = esp_timer_get_time();
+    int64_t lastMoveT = tStart;
+    int lastTravel = -1;
 
     while (((abs((int)(c_enc_get(0) - s1)) + abs((int)(c_enc_get(1) - s2))) / 2) < target) {
         c_abort_tick();
+        int64_t nowUs = esp_timer_get_time();
+        if (nowUs - tStart > 8000000) break;            /* 总超时 8s，绝不死转 */
         int c1 = (int)(c_enc_get(0) - s1);
         int c2 = (int)(c_enc_get(1) - s2);
         int travel = (abs(c1) + abs(c2)) / 2;
+        if (travel != lastTravel) { lastTravel = travel; lastMoveT = nowUs; }
+        else if (nowUs - lastMoveT > 600000) break;     /* 编码 600ms 不动：打滑或卡住 */
         float speed;
         if (travel < acc) speed = MIN + (maxSpeed - MIN) * c_smooth((float)travel / acc);
         else if (travel < target - dec) speed = (float)maxSpeed;
@@ -2171,19 +2178,25 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
         esp_rom_delay_us(1000);
     }
 
-    /* 到位收敛：差速微调，200ms 不再动就收工 */
+    /* 到位收敛：差速微调；摆动次数/时间都封顶，避免在死区来回顶到天荒地老 */
     int locked = 0;
     int64_t stableT = 0;
+    int64_t tConv = esp_timer_get_time();
+    int flips = 0, prevSign = 0;
     while (1) {
         c_abort_tick();
+        if (esp_timer_get_time() - tConv > 2500000) break;
         int c1 = (int)(c_enc_get(0) - s1);
         int c2 = (int)(c_enc_get(1) - s2);
         int travel = (abs(c1) + abs(c2)) / 2;
         float err = (float)(travel - target);
-        float fix = C_LIM(err * 1.5f, -15.0f, 15.0f);
-        if (fabsf(err) <= 4.0f) {
-            if (locked && (esp_timer_get_time() - stableT) > 200000) break;
+        int sgn = err > 0 ? 1 : (err < 0 ? -1 : 0);
+        if (sgn != 0 && prevSign != 0 && sgn != prevSign) { if (++flips >= 6) break; }
+        if (sgn != 0) prevSign = sgn;
+        float fix = C_LIM(err * 2.0f, -20.0f, 20.0f);
+        if (fabsf(err) <= 6.0f) {
             if (!locked) { locked = 1; stableT = esp_timer_get_time(); }
+            else if (esp_timer_get_time() - stableT > 120000) break;
             c_run12(0, 0);
         } else {
             locked = 0;
@@ -2379,9 +2392,11 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
     int64_t t0 = lastCtrl;
     int lock = 0;
     int64_t lockT = 0;
-    /* 看门狗：一直在给电但 yaw 半点不动，说明采样停了，不能再傻转到底 */
+    /* 看门狗：一直在给电但 yaw 半点不动，说明采样停了或电机没推起来。
+     * 先加力破静摩擦，连续几次还不动才收工，避免“块跑完了车没转”。 */
     float yawRef = startAngle;
     int64_t yawRefT = t0;
+    int stuckN = 0;
 
     while (1) {
         c_abort_tick();
@@ -2398,8 +2413,11 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
         float angleErr = targetAngle - currAngle;
         float absErr = fabsf(angleErr);
 
-        if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; }
-        else if (now - yawRefT > 400000) break;
+        if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; stuckN = 0; }
+        else if (now - yawRefT > 200000) {
+            if (++stuckN >= 3) break;      /* 加力三次仍不动：认定推不动，收工 */
+            yawRefT = now;
+        }
 
         /* 收尾限速：离目标越近，给的目标角速度越低，避免冲过头再反向来回摆 */
         float rateLimit = maxTurnRate;
@@ -2432,6 +2450,16 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
         int pwm = (int)pwmRaw;
         if (pwm > maxPwm) pwm = maxPwm;
         if (pwm < -maxPwm) pwm = -maxPwm;
+        /* 起步/卡住加力：raw 输出没有死区补偿，pwm 太小时电机干脆不转，
+         * 表现就是“块跑完了车没转过” */
+        {
+            int boost = (now - t0 < 80000) ? 24 : 0;
+            if (stuckN > 0) { int b2 = 26 + 10 * stuckN; if (b2 > boost) boost = b2; }
+            if (pwm > 0 && pwm < boost) pwm = boost;
+            else if (pwm < 0 && pwm > -boost) pwm = -boost;
+            if (pwm > maxPwm) pwm = maxPwm;
+            if (pwm < -maxPwm) pwm = -maxPwm;
+        }
         c_run12_raw(pwm, -pwm);
 
         if (fabsf(angleErr) <= ANGLE_THRESHOLD) {
@@ -2472,6 +2500,7 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
     int64_t lockT = 0;
     float yawRef = startAngle;
     int64_t yawRefT = t0;
+    int stuckN = 0;
 
     while (1) {
         c_abort_tick();
@@ -2488,8 +2517,11 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
         float angleErr = targetAngle - currAngle;
         float absErr = fabsf(angleErr);
 
-        if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; }
-        else if (now - yawRefT > 400000) break;
+        if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; stuckN = 0; }
+        else if (now - yawRefT > 200000) {
+            if (++stuckN >= 3) break;      /* 加力三次仍不动：认定推不动，收工 */
+            yawRefT = now;
+        }
 
         float rateLimit = maxTurnRate;
         if (absErr < 30.0f) {
@@ -2518,6 +2550,14 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
         float rateErr = targetRate - filt;
         float pwmRaw = targetRate * TAR_SPEED_GAIN + rateErr * RATE_ERR_GAIN;
         int pwm = (int)C_LIM(pwmRaw, -MAX_PWM, MAX_PWM);
+        /* 起步/卡住加力（同 gyro_turn） */
+        {
+            int boost = (now - t0 < 80000) ? 24 : 0;
+            if (stuckN > 0) { int b2 = 26 + 10 * stuckN; if (b2 > boost) boost = b2; }
+            if (pwm > 0 && pwm < boost) pwm = boost;
+            else if (pwm < 0 && pwm > -boost) pwm = -boost;
+            pwm = (int)C_LIM((float)pwm, -MAX_PWM, MAX_PWM);
+        }
         if (side == 0) c_run12_raw(0, -pwm);
         else c_run12_raw(pwm, 0);
 

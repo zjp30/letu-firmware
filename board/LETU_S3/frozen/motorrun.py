@@ -293,9 +293,9 @@ def _scan(group, mode, speed, timeMs):
     for d, ms in stages:
         s = speed * d
         if mode == 0:
-            _drive(s, -s)         # 前后退：M1/M3 正 + M2/M4 负（实测这是前进）
+            _drive(s, s)          # 前后退：四路同号＝四轮同向直行
         else:
-            _drive(s, s)          # 左右摆：四路同号（实测这是原地自转）
+            _drive(s, -s)         # 左右摆：左正右负＝原地自转
         t0 = time.ticks_ms()
         while time.ticks_diff(time.ticks_ms(), t0) < ms:
             for i in range(4):
