@@ -55,11 +55,19 @@ def _dir_load():
 
 
 def _dir_save(rev):
-    if _dir_load() == rev:
+    # 只改右侧这一项，别把菜单里设的左轮方向冲掉
+    d = {}
+    try:
+        with open(_DIR_FILE) as f:
+            d = json.load(f)
+    except Exception:
+        d = {}
+    if d.get("right", 0) == rev:
         return
+    d["right"] = 1 if rev else 0
     try:
         with open(_DIR_FILE, "w") as f:
-            json.dump({"right": 1 if rev else 0}, f)
+            json.dump(d, f)
     except Exception:
         pass
 
@@ -85,15 +93,45 @@ def setMotorDirection(motorNo, forward):
         _dir_save(rev)
 
 
+# ---------------- 起步速度（最小 PWM 补偿） ----------------
+# 电池电压掉下来之后，速度 1~5 这种小 PWM 推不动电机，表现在“给了速度车不动”。
+# 这里把非 0 的速度抬到 _dead 以上（0 仍然是真的 0，不会自己跑）。
+# 值来自 修改数据 → 起步速度，存在 /motor_tune.json，默认 0 = 关闭补偿。
+_TUNE_FILE = "/motor_tune.json"
+_dead = 0
+
+
+def _load_tune():
+    global _dead
+    try:
+        with open(_TUNE_FILE) as f:
+            _dead = max(0, min(40, int(json.load(f).get("dead", 0))))
+    except Exception:
+        _dead = 0
+
+
+def reload_tune():
+    _load_tune()
+
+
+def _map_spd(v):
+    v = int(v)
+    if v == 0 or _dead <= 0:
+        return v
+    a = -v if v < 0 else v
+    if a < _dead:
+        a = _dead
+    return -a if v < 0 else a
+
+
 def motorRun12(l, r):
     # 四路一律同号下发，右侧不再单独取反；哪一路物理反向由上面的方向设置负责。
-    letu.motor(1, int(l))
-    letu.motor(2, int(r))
+    letu.motor(1, _map_spd(l))
+    letu.motor(2, _map_spd(r))
 
 
 def motorControl(motorNo, speed):
-    letu.motor(motorNo, speed)
-
+    letu.motor(motorNo, _map_spd(speed))
 
 # ---------------- 底盘安装补偿（固定在驱动层，所有模块自动生效） ----------------
 # 这台麦轮车右侧 M2/M4 是镜像安装：
@@ -101,6 +139,7 @@ def motorControl(motorNo, speed):
 #   编码器：M2/M4 物理前进计数为负 -> 这里翻符号，让四路"前进都为正"
 # 实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转（+263°/0.8s）
 # 方向也从 flash 取：板载菜单改过右轮方向，程序里不写方向也照样生效
+_load_tune()
 _RV = _dir_load()
 setAllMotorDirections(1, 0 if _RV == 0 else 1, 1, 0 if _RV == 0 else 1)
 
