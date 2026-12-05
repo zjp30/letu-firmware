@@ -93,39 +93,91 @@ def update():
 
 
 # ---------------- HC-SR04（Trig / Echo 引脚） ----------------
-# 时序在 C 层 letu.sonar()/letu.sonar_cnt() 里做（GPIO 轮询，us 级），
-# 这里只做类型转换和兜底，积木生成代码永远只有一行 letu_sensor.xxx(...)。
+# 和原来 encoder.py 里跑通的写法完全一致：machine.Pin 配置引脚（会自动把
+# GPIO39~42 的 IO_MUX 从 JTAG 切回 GPIO），再用 machine.time_pulse_us 量高电平，
+# 这个函数是 MicroPython 内核里的 us 级计时，比在 C 里轮询稳。
+# 积木生成的代码仍然只有一行 letu_sensor.xxx(...)。
+
+_US_PINS = {}
+_US_CFG = {'trig': 0, 'echo': 0, 'th': 20.0, 'interval': 0,
+           'active': False, 'count': 0, 'last_cnt': 0, 'last_seen': 0}
+
+
+def _us_pins(trig, echo):
+    key = (trig, echo)
+    p = _US_PINS.get(key)
+    if p is None:
+        p = (machine.Pin(trig, machine.Pin.OUT, value=0),
+             machine.Pin(echo, machine.Pin.IN))
+        _US_PINS[key] = p
+    return p
+
+
+def _us_read(trig, echo):
+    """返回 cm，-1 表示没有回波。"""
+    try:
+        t, e = _us_pins(int(trig), int(echo))
+        t.value(0)
+        time.sleep_us(2)
+        t.value(1)
+        time.sleep_us(10)
+        t.value(0)
+        us = machine.time_pulse_us(e, 1, 30000)     # 30ms ≈ 500cm
+        if us <= 0:
+            return -1.0
+        return us / 58.0
+    except Exception:
+        return -1.0
+
 
 def sonar_cm(trig, echo):
-    """-1 = 没有回波/超时；-2 = 固件里没有 letu.sonar（固件太旧，要刷 20261205j 及以后）"""
-    try:
-        import letu
-        d = letu.sonar(int(trig), int(echo))
-        return -1 if d < 0 else int(d + 0.5)
-    except AttributeError:
-        return -2
-    except Exception:
-        return -1
+    """超声波测距，单位 cm；-1 = 没有回波/超时"""
+    d = _us_read(trig, echo)
+    return -1 if d < 0 else int(d + 0.5)
 
 
 def sonar_mm(trig, echo):
-    try:
-        import letu
-        d = letu.sonar(int(trig), int(echo))
-        return -1 if d < 0 else int(d * 10 + 0.5)
-    except AttributeError:
-        return -2
-    except Exception:
-        return -1
+    """超声波测距，单位 mm；-1 = 没有回波/超时"""
+    d = _us_read(trig, echo)
+    return -1 if d < 0 else int(d * 10 + 0.5)
 
 
 def sonar_cnt(trig=0, echo=0, th=20, interval=0):
     """触发/读取共用：trig>0 时配置引脚+阈值+最小间隔并清零，返回 0；
     trig=0 时测一次并返回累计计数（边沿触发，离开需连续 50ms 检测不到）。"""
-    try:
-        import letu
-        return letu.sonar_cnt(int(trig), int(echo), float(th), int(interval))
-    except AttributeError:
-        return -2
-    except Exception:
+    c = _US_CFG
+    if trig and echo:
+        c['trig'] = int(trig)
+        c['echo'] = int(echo)
+        try:
+            if float(th) > 0:
+                c['th'] = float(th)
+        except Exception:
+            pass
+        c['interval'] = int(interval)
+        c['active'] = False
+        c['count'] = 0
+        c['last_cnt'] = 0
+        c['last_seen'] = 0
+        _us_pins(int(trig), int(echo))
         return 0
+    if not c['trig'] or not c['echo']:
+        return 0
+
+    d = _us_read(c['trig'], c['echo'])
+    if d < 0:
+        d = 180.0                      # 超时按最远处理
+    now = time.ticks_ms()
+    if d < c['th']:
+        if not c['active']:
+            ok = (c['interval'] == 0 or c['last_cnt'] == 0
+                  or time.ticks_diff(now, c['last_cnt']) >= c['interval'])
+            if ok:
+                c['count'] += 1
+                c['last_cnt'] = now
+            c['active'] = True
+        c['last_seen'] = now
+    elif c['active'] and time.ticks_diff(now, c['last_seen']) > 50:
+        c['active'] = False
+        c['last_seen'] = 0
+    return c['count']
