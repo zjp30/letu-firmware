@@ -10,10 +10,14 @@
 import machine
 import time
 
-_SCL = 9
-_SDA = 8
+# SR09 单独走一条软件 I2C，接 SDA=41 / SCL=42（这两个是 JTAG 脚，当普通 GPIO 用）。
+# 千万不要挂在 8/9 上：那条总线上有 OLED 和 MPU6050，C 层 core0 每 5ms 用
+# legacy driver 读一次 MPU，一旦 SR09 拉低总线/响应慢，C 层没有超时会直接卡死，
+# 表现就是屏幕不亮、按键全无反应。
+_SCL = 42
+_SDA = 41
 _SLOW = 100000
-_FAST = 400000
+_FAST = 100000
 
 
 def _a7(addr):
@@ -26,29 +30,26 @@ _BUS = None
 
 
 def _bus(scl=_SCL, sda=_SDA):
-    """和屏幕共用同一条 I2C(0) 总线。
-    屏幕（menu.i2c / menu.oled.i2c）已经建过总线时直接复用它——
-    自己再 I2C(0, ...) 构造一个会把屏幕那边的外设句柄弄失效，屏幕就不显示了。"""
+    """SR09 专用总线（SDA=41 / SCL=42），和屏幕/MPU 的 8/9 完全分开。
+    优先用 SoftI2C：位操作，不怕模块响应慢把硬件 I2C 卡住。"""
     global _BUS
     if _BUS is not None:
         return _BUS
     try:
-        import menu
-        b = getattr(menu, "i2c", None)
-        if b is None:
-            o = getattr(menu, "oled", None)
-            b = getattr(o, "i2c", None)
-        if b is not None:
-            _BUS = b
-            return _BUS
+        _BUS = machine.SoftI2C(scl=machine.Pin(scl),
+                               sda=machine.Pin(sda), freq=_SLOW)
+        return _BUS
     except Exception:
         pass
     try:
-        _BUS = machine.I2C(0, scl=machine.Pin(scl),
-                           sda=machine.Pin(sda), freq=_FAST)
-    except Exception:
-        _BUS = machine.I2C(0, scl=machine.Pin(scl),
+        _BUS = machine.I2C(1, scl=machine.Pin(scl),
                            sda=machine.Pin(sda), freq=_SLOW)
+    except Exception:
+        try:
+            _BUS = machine.I2C(0, scl=machine.Pin(scl),
+                               sda=machine.Pin(sda), freq=_SLOW)
+        except Exception:
+            _BUS = None
     return _BUS
 
 
@@ -60,12 +61,9 @@ class SR09:
         self.sda = sda
         self.i2c = _bus(scl, sda)
 
-    def _speed(self, freq=400000):
-        try:
-            self.i2c.init(scl=machine.Pin(self.scl),
-                          sda=machine.Pin(self.sda), freq=freq)
-        except Exception:
-            pass
+    def _speed(self, freq=_SLOW):
+        # SR09 上限 100kbit/s，全流程固定 100k，不再切频
+        pass
 
     def _cmd(self, c):
         self.i2c.writeto_mem(self.addr, 0x02, bytes([c]))
@@ -194,11 +192,7 @@ class SR09:
     def scan():
         """返回总线上应答的 7 位地址列表（屏幕 0x3C，SR09 出厂 0x74）。"""
         try:
-            b = _bus()
-            b.init(scl=machine.Pin(_SCL), sda=machine.Pin(_SDA), freq=_SLOW)
-            r = b.scan()
-            b.init(scl=machine.Pin(_SCL), sda=machine.Pin(_SDA), freq=_FAST)
-            return r
+            return _bus().scan()
         except Exception:
             return []
 
