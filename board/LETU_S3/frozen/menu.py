@@ -1409,9 +1409,9 @@ def _spd_get():
     try:
         import json
         with open(SPD_FILE) as f:
-            return max(0, min(40, int(json.load(f).get("dead", 0))))
+            return max(0, min(40, int(json.load(f).get("dead", 20))))
     except Exception:
-        return 0
+        return 20
 
 
 def spd_page():
@@ -1421,7 +1421,6 @@ def spd_page():
         oled.fill(0)
         _title("起步速度", "OK存")
         oled.ctext_c("%d" % v, 16, 1, 16)
-        oled.ctext_c("上下改 确定存", 40, 1, 12)
         oled.show()
         key = KEYS.poll() if KEYS else None
         if key == "back":
