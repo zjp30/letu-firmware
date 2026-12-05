@@ -206,7 +206,15 @@ def InitLightSensorCalib_B(logging=False):
 
 
 def _scan(group, mode, speed, timeMs):
-    """和原库一样的扫描：mode=0 前后各 timeMs；mode=1 右/左(2倍)/右"""
+    """和原库一样的扫描：mode=0 前后各 timeMs；mode=1 右/左(2倍)/右
+
+    积木下拉给过来的是字符串 "0"/"1"，这里必须先转 int，
+    否则 `mode == 0` 永远不成立，两个选项都走"左右摆"。
+    """
+    try:
+        mode = int(mode)
+    except Exception:
+        mode = 0
     lo = [4095] * 4
     hi = [0] * 4
     stages = [(1, timeMs), (-1, timeMs)] if mode == 0 else [(1, timeMs), (-1, timeMs * 2), (1, timeMs)]
