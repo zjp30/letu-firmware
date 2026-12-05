@@ -98,16 +98,16 @@ def setMotorDirection(motorNo, forward):
 # 这里把非 0 的速度抬到 _dead 以上（0 仍然是真的 0，不会自己跑）。
 # 值来自 修改数据 → 起步速度，存在 /motor_tune.json，默认 0 = 关闭补偿。
 _TUNE_FILE = "/motor_tune.json"
-_dead = 0
+_dead = 20
 
 
 def _load_tune():
     global _dead
     try:
         with open(_TUNE_FILE) as f:
-            _dead = max(0, min(40, int(json.load(f).get("dead", 0))))
+            _dead = max(0, min(40, int(json.load(f).get("dead", 20))))
     except Exception:
-        _dead = 0
+        _dead = 20
 
 
 def reload_tune():
