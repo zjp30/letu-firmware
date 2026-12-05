@@ -161,13 +161,21 @@ class SH1106(framebuf.FrameBuffer):
     def _data(self, data):
         self.i2c.writeto(self.addr, b"\x40" + data)
 
-    def show(self):
-        # SH1106 的 RAM 是 132 列（屏从第 2 列开始）；SSD1306 就是 128 列
+    def show_pages(self, p0, p1):
+        """只刷 p0~p1 这几页（每页 8 行高），文字单行刷新用它，比整屏快 4 倍。"""
         lo = 0x00 | (self.col_offset & 0x0F)
         hi = 0x10 | (self.col_offset >> 4)
-        for page in range(self.pages):
+        if p0 < 0:
+            p0 = 0
+        if p1 > self.pages - 1:
+            p1 = self.pages - 1
+        for page in range(p0, p1 + 1):
             self._cmd(0xB0 | page, lo, hi)
             self._data(self.buf[page * self.w:(page + 1) * self.w])
+
+    def show(self):
+        # SH1106 的 RAM 是 132 列（屏从第 2 列开始）；SSD1306 就是 128 列
+        self.show_pages(0, self.pages - 1)
 
     def contrast(self, v):
         self._cmd(0x81, v & 0xFF)
