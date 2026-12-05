@@ -31,10 +31,23 @@ def _save():
             json.dump({"cal": _cal, "thr": _thr}, f)
     except Exception:
         pass
+    _push_cal()
 
 
 def _g(g):
     return "B" if g else "A"
+
+
+def _push_cal():
+    """把校准值同步给 C 端巡线：letu.line_four_junction 等函数在 C 里自己算 0~100，
+    拿不到 Python 的 _cal，所以每次加载/保存后下发一次。"""
+    try:
+        for g in (0, 1):
+            for i in range(4):
+                lo, hi = _cal[_g(g)][i]
+                letu.light_calib(g, i, int(lo), int(hi))
+    except Exception:
+        pass
 
 
 # ---------------- 电机 ----------------
@@ -299,3 +312,4 @@ def CalLightSensor_B(mode, speed, timeMs):
 
 
 _load()
+_push_cal()

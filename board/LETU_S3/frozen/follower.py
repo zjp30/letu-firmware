@@ -16,6 +16,10 @@ CM_PER_ENC = 3.1415926 * 5.6 / ENC_PR
 def SetLineMode(mode):
     global _line_mode
     _line_mode = mode
+    try:
+        letu.line_mode(mode)      # 同步给 C 端巡线函数
+    except Exception:
+        pass
 
 
 def GetLineMode():
@@ -449,55 +453,11 @@ def linefollower_fourlight_byTime(speedMin, speedMax, Kp, Ki, Kd, iTime):
 
 
 def linefollower_fourlight_byJunction(junctionSign, junctionCountTarget, speedMin, speedMax, Kp, Ki, Kd, seeyuzhi, distance):
-    error = 0
-    errorLast = 0
-    I = 0
-    Index = 0
-    addspeed = speedMin
-    junctionCounter = 0
-    inJunction = False
-    lastJunctionTime = 0
-    while junctionCounter < junctionCountTarget:
-        jl = mr.GetLightVal(3)
-        jr = mr.GetLightVal(0)
-        leftValue = mr.GetLightVal(2)
-        rightValue = mr.GetLightVal(1)
-        if _line_mode == LINE_BLACK:
-            error = leftValue - rightValue
-        else:
-            error = rightValue - leftValue
-        P = error
-        I += error
-        I = _constrain(I, -5, 5)
-        D = error - errorLast
-        DIR = Kp * P + Ki * I + Kd * D
-        errorLast = error
-        if speedMax > speedMin and Index < speedMax - speedMin:
-            Index += 1
-        addspeed = speedMin + Index
-        mr.motorRun12(int(addspeed + DIR), int(addspeed - DIR))
-        if junctionSign == 1:
-            hit = isOnLine(jr, seeyuzhi)
-        elif junctionSign == 4:
-            hit = isOnLine(jl, seeyuzhi)
-        elif junctionSign == 14:
-            hit = isOnLine(jl, seeyuzhi) and isOnLine(jr, seeyuzhi)
-        elif junctionSign == 104:
-            hit = isOnLine(jl, seeyuzhi) or isOnLine(jr, seeyuzhi)
-        else:
-            hit = False
-        if hit:
-            if (not inJunction) and time.ticks_diff(_ms(), lastJunctionTime) > 50:
-                inJunction = True
-                junctionCounter += 1
-                lastJunctionTime = _ms()
-        else:
-            inJunction = False
-        time.sleep_ms(1)
-    if distance > 0:
-        driveStraight(True, 20, 20, 0.5, 0.006, 0.01, distance)
-    _stop()
-    time.sleep_ms(25)
+    """四路光电巡线 + 数路口：整段循环在 C 里跑（letu.line_four_junction），
+    Python 只下发参数，中途不再逐轮过解释器。"""
+    return letu.line_four_junction(junctionSign, junctionCountTarget,
+                                   speedMin, speedMax, Kp, Ki, Kd,
+                                   seeyuzhi, distance, _line_mode)
 
 
 def linefollower_fourlight_rodeCome(offlineSign, targetCount, speedMin, speedMax, Kp, Ki, Kd, seeyuzhi, distance):

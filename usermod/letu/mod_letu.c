@@ -1143,6 +1143,243 @@ static mp_obj_t letu_light_filter(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light_filter_obj, 0, 1, letu_light_filter);
 
+/* ================= 光电校准表 + C 端巡线 =================
+ * 目标：所有巡线/编码/陀螺仪的阻塞控制循环都放在 C 里跑，
+ * Python 只下发一次参数、调一次函数，中间不再逐轮过解释器。
+ *
+ * 校准值由 Python 在 _load() 后逐个下发（light_calib），
+ * 光值映射公式与 motorrun._value 完全一致：
+ *     v = (raw - lo) * 100 / span，钳到 0..100
+ */
+static int s_cal[2][4][2] = {
+    {{0, 4095}, {0, 4095}, {0, 4095}, {0, 4095}},
+    {{0, 4095}, {0, 4095}, {0, 4095}, {0, 4095}},
+};
+static int s_line_mode = 0;      /* 0 = 黑线（值小算压线），1 = 白线 */
+
+#define C_LIM(v, lo, hi) ((v) < (lo) ? (lo) : ((v) > (hi) ? (hi) : (v)))
+
+static int light_value(int group, int id)
+{
+    if (id < 0 || id > 3) return 0;
+    int g = group ? 1 : 0;
+    int lo = s_cal[g][id][0];
+    int hi = s_cal[g][id][1];
+    int span = hi - lo;
+    if (span <= 0) return 0;
+    int idx = (g ? 4 : 0) + id;
+    int16_t raw;
+    portENTER_CRITICAL(&s_snap_mux);
+    raw = s_snap.light[idx];
+    portEXIT_CRITICAL(&s_snap_mux);
+    if (raw < 0) return -1;
+    int v = ((int)raw - lo) * 100 / span;
+    if (v < 0) v = 0;
+    else if (v > 100) v = 100;
+    return v;
+}
+
+/* letu.light_calib(group, id, lo, hi) */
+static mp_obj_t letu_light_calib(size_t n_args, const mp_obj_t *args)
+{
+    if (n_args < 4) mp_raise_ValueError(MP_ERROR_TEXT("light_calib(group,id,lo,hi)"));
+    int g = mp_obj_get_int(args[0]) ? 1 : 0;
+    int id = (int)mp_obj_get_int(args[1]);
+    if (id < 0 || id > 3) mp_raise_ValueError(MP_ERROR_TEXT("id 0..3"));
+    s_cal[g][id][0] = (int)mp_obj_get_int(args[2]);
+    s_cal[g][id][1] = (int)mp_obj_get_int(args[3]);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light_calib_obj, 4, 4, letu_light_calib);
+
+/* letu.line_mode([mode]) 查询/设置黑线(0)白线(1) */
+static mp_obj_t letu_line_mode_fn(size_t n_args, const mp_obj_t *args)
+{
+    if (n_args > 0) s_line_mode = mp_obj_get_int(args[0]) ? 1 : 0;
+    return mp_obj_new_int(s_line_mode);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_mode_obj, 0, 1, letu_line_mode_fn);
+
+static void c_run12(int l, int r)
+{
+    motor_apply(1, l);
+    motor_apply(2, r);
+}
+
+static int c_on_line(int v, int yuzhi)
+{
+    return s_line_mode ? (v > yuzhi) : (v < yuzhi);
+}
+
+static int64_t c_enc_get(int i)
+{
+    int64_t v;
+    portENTER_CRITICAL(&s_snap_mux);
+    v = s_snap.enc[i];
+    portEXIT_CRITICAL(&s_snap_mux);
+    return v;
+}
+
+/* 编码直线：与 LetuEncoder.driveStraight 同算法（余弦加减速 + 轮速同步 + 差速限幅）
+ * 返回走完的编码数 */
+static int c_drive_straight(int forward, int minSpeed, int maxSpeed,
+                            float syncKp, float syncKi, float syncKd,
+                            float distance, float wheelD, float encPerRot)
+{
+    const float PI_F = 3.1415926f;
+    if (encPerRot <= 0 || wheelD <= 0) return 0;
+    float cmPerEnc = (wheelD * PI_F) / encPerRot;
+    int target = (int)((distance < 0 ? -distance : distance) / cmPerEnc);
+    if (target <= 0) {
+        c_run12(0, 0);
+        return 0;
+    }
+
+    const int MAX_SPEED_LIMIT = 100;
+    const float KP_START = 0.5f, KP_RUN = 1.0f, KP_STOP = 0.6f;
+    const float I_LIMIT = 20.0f, DEAD_BAND = 2.0f;
+
+    int64_t c1_0 = c_enc_get(0);
+    int64_t c2_0 = c_enc_get(1);
+    float syncI = 0.0f, syncLast = 0.0f;
+    float maxSpeedActual = (float)C_LIM(maxSpeed, minSpeed, MAX_SPEED_LIMIT);
+    float accEnc = target * 0.2f;
+    float decEnc = target * 0.3f;
+
+    int64_t last = esp_timer_get_time();
+    while (1) {
+        int64_t now = esp_timer_get_time();
+        if (now - last < 5000) { ets_delay_us(200); continue; }
+        float dt = (float)(now - last) / 1000000.0f;
+        if (dt <= 0.0f) dt = 0.005f;
+        last = now;
+
+        int64_t c1 = c_enc_get(0) - c1_0;
+        int64_t c2 = c_enc_get(1) - c2_0;
+        float traveled = ((float)c1 + (float)c2) / 2.0f;
+        float absTraveled = traveled < 0 ? -traveled : traveled;
+
+        if (absTraveled >= (float)target) break;
+
+        float remain = (float)target - absTraveled;
+        float cs;
+        if (absTraveled < accEnc) {
+            float t = absTraveled / accEnc;
+            cs = (float)minSpeed + (maxSpeedActual - (float)minSpeed) * ((1.0f - cosf(t * PI_F)) / 2.0f);
+        } else if (absTraveled > (float)target - decEnc) {
+            float t = remain / decEnc;
+            cs = (float)minSpeed + (maxSpeedActual - (float)minSpeed) * ((1.0f - cosf(t * PI_F)) / 2.0f);
+        } else {
+            cs = maxSpeedActual;
+        }
+        cs = (float)C_LIM((int)(cs + 0.5f), minSpeed, MAX_SPEED_LIMIT);
+
+        float kp;
+        if (absTraveled < accEnc) kp = syncKp * KP_START;
+        else if (absTraveled > (float)target - decEnc) kp = syncKp * KP_STOP;
+        else kp = syncKp * KP_RUN;
+
+        float err = (float)(c1 - c2);
+        float D = (err - syncLast) / dt;
+        float raw = kp * err + syncKi * syncI + syncKd * D;
+        if ((raw < 30.0f && raw > -30.0f) && (err > DEAD_BAND || err < -DEAD_BAND)) {
+            syncI += err;
+            syncI = C_LIM(syncI, -I_LIMIT, I_LIMIT);
+        }
+        float corrLim = cs * 0.45f;
+        if (corrLim < 4.0f) corrLim = 4.0f;
+        float corr = C_LIM(raw, -corrLim, corrLim);
+        syncLast = err;
+
+        float L, R;
+        if (forward) {
+            float floor = minSpeed * 0.4f;
+            L = C_LIM(cs - corr, floor, (float)MAX_SPEED_LIMIT);
+            R = C_LIM(cs + corr, floor, (float)MAX_SPEED_LIMIT);
+        } else {
+            float ceil = -minSpeed * 0.4f;
+            L = C_LIM(-cs - corr, (float)-MAX_SPEED_LIMIT, ceil);
+            R = C_LIM(-cs + corr, (float)-MAX_SPEED_LIMIT, ceil);
+        }
+        c_run12((int)L, (int)R);
+    }
+    c_run12(0, 0);
+    return target;
+}
+
+/* letu.line_four_junction(junctionSign, count, spdMin, spdMax, kp, ki, kd,
+ *                         yuzhi, distance, [wheelD=5.6, encPerRot=1040])
+ * 四路光电巡线 + 数路口，完整循环在 C 里。 */
+static mp_obj_t letu_line_four_junction(size_t n_args, const mp_obj_t *args)
+{
+    if (n_args < 9) mp_raise_ValueError(MP_ERROR_TEXT("need 9 args"));
+    int sign = (int)mp_obj_get_int(args[0]);
+    int target = (int)mp_obj_get_int(args[1]);
+    int spdMin = (int)mp_obj_get_int(args[2]);
+    int spdMax = (int)mp_obj_get_int(args[3]);
+    float kp = (float)mp_obj_get_float(args[4]);
+    float ki = (float)mp_obj_get_float(args[5]);
+    float kd = (float)mp_obj_get_float(args[6]);
+    int yuzhi = (int)mp_obj_get_int(args[7]);
+    float distance = (float)mp_obj_get_float(args[8]);
+    float wheelD = (n_args > 9) ? (float)mp_obj_get_float(args[9]) : 5.6f;
+    float encPR = (n_args > 10) ? (float)mp_obj_get_float(args[10]) : 1040.0f;
+
+    float error = 0, I = 0, errorLast = 0;
+    int idx = 0;
+    int junctionCounter = 0;
+    int inJunction = 0;
+    int64_t lastJunction = 0;
+
+    int64_t t0 = esp_timer_get_time();
+    while (junctionCounter < target) {
+        int jl = light_value(0, 3);
+        int jr = light_value(0, 0);
+        int lv = light_value(0, 2);
+        int rv = light_value(0, 1);
+
+        error = (s_line_mode == 0) ? (float)(lv - rv) : (float)(rv - lv);
+        I += error;
+        I = C_LIM(I, -5.0f, 5.0f);
+        float D = error - errorLast;
+        float DIR = kp * error + ki * I + kd * D;
+        errorLast = error;
+
+        if (spdMax > spdMin && idx < spdMax - spdMin) idx++;
+        float addSpeed = (float)(spdMin + idx);
+        c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+
+        int hit = 0;
+        if (sign == 1) hit = c_on_line(jr, yuzhi);
+        else if (sign == 4) hit = c_on_line(jl, yuzhi);
+        else if (sign == 14) hit = c_on_line(jl, yuzhi) && c_on_line(jr, yuzhi);
+        else if (sign == 104) hit = c_on_line(jl, yuzhi) || c_on_line(jr, yuzhi);
+
+        int64_t now = esp_timer_get_time();
+        if (hit) {
+            if (!inJunction && (now - lastJunction) > 50000) {
+                inJunction = 1;
+                junctionCounter++;
+                lastJunction = now;
+            }
+        } else {
+            inJunction = 0;
+        }
+        ets_delay_us(1000);   /* 1ms 一轮，等效 1kHz 采样 */
+    }
+
+    c_run12(0, 0);
+
+    if (distance > 0.0f) {
+        c_drive_straight(1, 20, 20, 0.5f, 0.006f, 0.01f, distance, wheelD, encPR);
+    }
+    c_run12(0, 0);
+    ets_delay_us(25000);
+    (void)t0;
+    return mp_obj_new_int(junctionCounter);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_four_junction_obj, 9, 11, letu_line_four_junction);
+
 /* letu.tick_hz() -> FreeRTOS tick 频率（100 表示 pdMS_TO_TICKS(5)==0，采样任务会空转） */
 static mp_obj_t letu_tick_hz(void)
 {
@@ -1704,6 +1941,9 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_light4),      MP_ROM_PTR(&letu_light4_obj) },
     { MP_ROM_QSTR(MP_QSTR_light_raw),    MP_ROM_PTR(&letu_light_raw_obj) },
     { MP_ROM_QSTR(MP_QSTR_light_filter), MP_ROM_PTR(&letu_light_filter_obj) },
+    { MP_ROM_QSTR(MP_QSTR_light_calib),   MP_ROM_PTR(&letu_light_calib_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_mode),     MP_ROM_PTR(&letu_line_mode_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_four_junction), MP_ROM_PTR(&letu_line_four_junction_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_gyro_init),    MP_ROM_PTR(&letu_gyro_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_gyro_info),    MP_ROM_PTR(&letu_gyro_info_obj) },
