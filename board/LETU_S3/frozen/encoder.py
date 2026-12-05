@@ -309,13 +309,24 @@ class LetuEncoder:
     # ==================== 单电机转到目标编码数 ====================
     def EncMotorRunAngle(self, motorNo, KP, maxSpd, targetCount):
         """按编码器计数走：targetCount 就是编码数，不是角度。
-        一圈 1040 编码，想转半圈给 520；正数正向、负数反向。"""
+        一圈 1040 编码，想转半圈给 520；正数正向、负数反向。
+
+        到位分两段，避免在目标附近来回磨（抖动）：
+          1) 离目标 FIX_BAND（24 编码≈8°）以外：正常闭环，按 KP 给速度；
+          2) 进 FIX_BAND 以内：停稳复测，再走 30ms 短脉冲，最多修 3 次；
+             误差落进 STOP_BAND（6 编码≈2°）立即收手。到位后的修正时间很短。
+        """
         self.resetEncoders()
         time.sleep_us(100)
 
         MIN_SPEED = 12
         CTRL_INTERVAL = 10
-        PULSE_ERR = 1                 # 死区：差 1 个编码以内就算到位
+        STOP_BAND = 6                 # 死区：±6 编码（≈2°）算到位
+        FIX_BAND = 24                 # 进短脉冲收尾的窗口
+        FIX_SPD = 14                  # 收尾脉冲速度
+        FIX_MS = 30                   # 单次脉冲时长
+        FIX_MAX = 3                   # 最多修 3 次
+        SETTLE_MS = 60                # 停稳等惯性过去再复测
         STUCK_LIMIT = 50
 
         targetPulse = int(targetCount)
@@ -344,7 +355,19 @@ class LetuEncoder:
                     stuckCount = 0
                 lastEncValue = currEnc
 
-                if abs(pulseErr) < PULSE_ERR:
+                # —— 收尾段：短脉冲修，修几次就放手 ——
+                if abs(pulseErr) <= FIX_BAND:
+                    motorrun.motorControl(motorNo, 0)
+                    time.sleep_ms(SETTLE_MS)
+                    pulseErr = targetPulse - (self.getenc_count(motorNo) - startEnc)
+                    n = 0
+                    while abs(pulseErr) > STOP_BAND and n < FIX_MAX:
+                        motorrun.motorControl(motorNo, FIX_SPD if pulseErr > 0 else -FIX_SPD)
+                        time.sleep_ms(FIX_MS)
+                        motorrun.motorControl(motorNo, 0)
+                        time.sleep_ms(SETTLE_MS)
+                        pulseErr = targetPulse - (self.getenc_count(motorNo) - startEnc)
+                        n += 1
                     break
 
                 progress = abs(nowPulse) / (abs(targetPulse) + 1.0)
