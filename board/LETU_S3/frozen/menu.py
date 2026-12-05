@@ -843,41 +843,111 @@ def enc_test():
         time.sleep_ms(60)
 
 
-def light_view(group=0):
-    """A/B 组光值四宫格：每格 最大值 H / 最小值 L / 实时归一化值。
+def _cal_save(group, cal):
+    """把某组标定写回 /light_cal.json（thr 原样保留），并让 motorrun 的内存副本同步。"""
+    try:
+        import json
+        try:
+            with open("/light_cal.json") as f:
+                d = json.load(f)
+        except Exception:
+            d = {}
+        if "cal" not in d:
+            d["cal"] = {"A": [[0, 4095] for _ in range(4)], "B": [[0, 4095] for _ in range(4)]}
+        d["cal"]["B" if group else "A"] = [[int(cal[i][0]), int(cal[i][1])] for i in range(4)]
+        with open("/light_cal.json", "w") as f:
+            json.dump(d, f)
+        try:
+            import motorrun
+            motorrun._load()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
 
-    上下键在 A、B 两组之间翻页，确定键重读 flash 里的标定值，长按返回。"""
+
+def _sel_text(x, y, s, on):
+    """画一小段值，on 时反白（表示当前光标停在这一项上）。"""
+    w = len(s) * 6
+    if on:
+        oled.fill_rect(x - 1, y + 1, w + 2, 10, 1)
+        oled.ctext(s, x, y, 0, 12)
+    else:
+        oled.ctext(s, x, y, 1, 12)
+
+
+def _param_box(cx, cy, label, val, on, editing):
+    """参数格：上行标签、下行数值；on=选中画外框，editing=数值反白。"""
+    w = 62
+    if on:
+        oled.rect(cx, cy, w, 24, 1)
+    lw = oled.cwidth(label, 12)
+    oled.ctext(label, cx + (w - lw) // 2, cy + 1, 1, 12)
+    s = "%d" % val
+    sw = len(s) * 6
+    x = cx + (w - sw) // 2
+    if editing:
+        oled.fill_rect(x - 2, cy + 11, sw + 4, 12, 1)
+        oled.ctext(s, x, cy + 11, 0, 12)
+    else:
+        oled.ctext(s, x, cy + 11, 1, 12)
+
+
+def light_view(group=0):
+    """A/B 组光值四宫格：实时归一化值 + 可编辑的 最大值 H / 最小值 L。
+
+    上下键在 4 个 H 和 4 个 L（共 8 项）之间移动光标；单击确定进入编辑，
+    编辑中上下键每次 ±100（值域 0~3000），再单击确定写回 /light_cal.json；长按返回。"""
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
     _letu_sensor_up(lu)
     page = 1 if group else 0
-    cals = [_cal_flash(0), _cal_flash(1)]
+    cal = _cal_flash(page)
+    sel = 0
+    edit = False
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
-            return None
-        if key == "up" or key == "dn":
-            page = 1 - page
+            if edit:
+                edit = False
+            else:
+                return None
+        elif key == "up" or key == "dn":
+            d = -1 if key == "up" else 1
+            if edit:
+                i = sel // 2
+                k = 0 if (sel % 2 == 0) else 1
+                v = cal[i][k] + d * 100
+                if v < 0:
+                    v = 0
+                elif v > 3000:
+                    v = 3000
+                cal[sel // 2][k] = v
+            else:
+                sel = (sel + d) % 8
         elif key == "ok":
-            cals = [_cal_flash(0), _cal_flash(1)]      # 重读 flash 里存的标定值
-            beep("press")
+            if edit:
+                edit = False
+                if _cal_save(page, cal):
+                    beep("done")
+                else:
+                    beep("back")
+            else:
+                edit = True
         try:
             raw = lu.light4(page)
         except Exception:
             raw = (-1, -1, -1, -1)
-        cal = cals[page]
         oled.fill(0)
-        _title("光电 %s组" % ("A" if page == 0 else "B"), "OK重读")
+        _title("光电 %s组" % ("A" if page == 0 else "B"), "OK存" if edit else "OK改")
         _grid2x2()
         for i in range(4):
             cx, cy = _cell_xy(i)
             oled.text("%s%d" % ("AB"[page], i + 1), cx, cy + 1, 1)
             r = raw[i]
-            if cal and len(cal) > i:
-                lo, hi = cal[i]
-            else:
-                lo, hi = 0, 4095
+            lo, hi = cal[i]
             span = hi - lo
             if r < 0:
                 nv = -1
@@ -890,17 +960,21 @@ def light_view(group=0):
                 elif nv > 100:
                     nv = 100
             s = "--" if nv < 0 else "%d" % nv
-            oled.ctext(s, cx + 59 - len(s) * 6, cy + 1, 1, 12)   # 归一化值整体左移 3px
-            oled.ctext("H%d L%d" % (hi, lo), cx, cy + 12, 1, 12)
+            oled.ctext(s, cx + 59 - len(s) * 6, cy + 1, 1, 12)
+            hs = "H%d" % hi
+            ls = "L%d" % lo
+            _sel_text(cx, cy + 12, hs, sel == i * 2)
+            _sel_text(cx + 62 - len(ls) * 6, cy + 12, ls, sel == i * 2 + 1)
         oled.show()
         time.sleep_ms(80)
 
 
 def cal_page(group):
-    """A/B 组光电校准：自动前后扫描（mode=0），速度在本页用上下键调，步进 10。
+    """A/B 组校准参数页：四宫格只用前两格 —— 左 速度、右 时间。
 
-    A 组默认速度 40；B 组默认 0（车不动，只采静态反射值）。
-    确定开始（车会自己前后动，最好悬空或放线上），长按返回。"""
+    上下键移光标、单击确定进入编辑，编辑中上下调数值，再单击确定＝用当前参数立刻开始校准。
+    速度 0~40 每阶 5（A 组默认 40、B 组默认 0），时间 0~1000ms 每阶 100（默认 500）。
+    长按返回（编辑中长按先退出编辑）。"""
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
@@ -910,47 +984,65 @@ def cal_page(group):
         return MsgPage(["没有 motorrun", "固件不对"])
     name = "A" if group == 0 else "B"
     spd = 40 if group == 0 else 0
+    tms = 500
+    sel = 0
+    edit = False
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
-            try:
-                lu.stop()
-            except Exception:
-                pass
-            return None
-        if key == "up":
-            spd += 10
-            if spd > 100:
-                spd = 100
-        elif key == "dn":
-            spd -= 10
-            if spd < 0:
-                spd = 0
-        elif key == "ok":
-            MsgPage(["%s组校准中" % name, "小车会前后动", "请勿触碰"]).draw(oled)
-            try:
-                lo, hi = motorrun.CalLightSensor(0, spd, 1000, group)
-            except Exception as e:
-                MsgPage(["校准失败", str(e)[:16]]).draw(oled)
-                time.sleep_ms(1500)
+            if edit:
+                edit = False
             else:
                 try:
                     lu.stop()
                 except Exception:
                     pass
-                beep("done")
-                MsgPage(["%s组校准完成" % name,
-                         "min %d~%d" % (min(lo), max(lo)),
-                         "max %d~%d" % (min(hi), max(hi))]).draw(oled)
-                time.sleep_ms(1800)
+                return None
+        elif key == "up" or key == "dn":
+            d = -1 if key == "up" else 1
+            if edit:
+                if sel == 0:
+                    spd += d * 5
+                    if spd < 0:
+                        spd = 0
+                    elif spd > 40:
+                        spd = 40
+                else:
+                    tms += d * 100
+                    if tms < 0:
+                        tms = 0
+                    elif tms > 1000:
+                        tms = 1000
+            else:
+                sel = 1 - sel
+        elif key == "ok":
+            if edit:
+                edit = False
+                MsgPage(["%s组校准中" % name, "小车会前后动", "请勿触碰"]).draw(oled)
+                try:
+                    lo, hi = motorrun.CalLightSensor(0, spd, tms, group)
+                except Exception as e:
+                    MsgPage(["校准失败", str(e)[:16]]).draw(oled)
+                    time.sleep_ms(1500)
+                else:
+                    try:
+                        lu.stop()
+                    except Exception:
+                        pass
+                    beep("done")
+                    MsgPage(["%s组校准完成" % name,
+                             "min %d~%d" % (min(lo), max(lo)),
+                             "max %d~%d" % (min(hi), max(hi))]).draw(oled)
+                    time.sleep_ms(1800)
+            else:
+                edit = True
         oled.fill(0)
-        _title("%s组校准" % name, "OK开始")
-        oled.ctext_c("速度 %d" % spd, 16, 1, 12)
-        oled.ctext_c("上下键调速", 32, 1, 12)
-        oled.ctext_c("确定开始 长按返回", 46, 1, 12)
+        _title("%s组校准" % name, "OK开始" if edit else "OK改")
+        _grid2x2()
+        _param_box(2, 15, "速度", spd, sel == 0, edit and sel == 0)
+        _param_box(66, 15, "时间", tms, sel == 1, edit and sel == 1)
         oled.show()
         time.sleep_ms(50)
-
 
 def light_menu():
     """内置测试 → 光电：二级四宫格（A/B 组校准、A/B 组光值）。"""
