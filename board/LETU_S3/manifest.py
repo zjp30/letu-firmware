@@ -26,6 +26,7 @@ freeze("$(BOARD_DIR)/frozen", (
     "zlservo.py",
     "tcs34725.py",
     "sr09.py",        # SR09 IIC 超声波测距（0xB4 温度补偿 / mm、cm、温度）
+    "letu_sensor.py",  # 陀螺仪 + HC-SR04 读取库（积木只调一行）
     "smd.py",
     "codexpad.py",
     # —— 米思齐 Python 积木用的兼容层（Arduino 侧库在 Python 没有等价物的那几块）——
