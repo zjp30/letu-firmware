@@ -166,8 +166,34 @@ def _value(group, sid):
     return v
 
 
+def _value_raw(group, sid):
+    """低延迟版：读 core0 本拍瞬时值，不走 5 点中值。
+    延迟 0~SENSOR_PERIOD_MS（平均 2.5ms），抖动比 _value 大。"""
+    lo, hi = _cal[_g(group)][sid]
+    span = hi - lo
+    if span <= 0:
+        return 0
+    raw = letu.light_raw(sid, group)
+    if raw < 0:
+        return -1
+    v = int((raw - lo) * 100 / span)
+    if v < 0:
+        v = 0
+    elif v > 100:
+        v = 100
+    return v
+
+
 def GetLightVal(sensorId):
     return _value(0, sensorId)
+
+
+def GetLightValFast(sensorId):
+    return _value_raw(0, sensorId)
+
+
+def GetLightValFast_B(bId):
+    return _value_raw(1, bId)
 
 
 def GetLightVal_B(bId):

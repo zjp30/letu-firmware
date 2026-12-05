@@ -1102,6 +1102,25 @@ static mp_obj_t letu_light4(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light4_obj, 0, 1, letu_light4);
 
+/* letu.light_raw(id, [group]) -> 本拍瞬时值（0..4095）
+ * 不走 5 点中值，延迟只有 0~SENSOR_PERIOD_MS（平均 2.5ms）；
+ * 给巡线这类要低延迟的场合用，抖动比 light() 大。 */
+static mp_obj_t letu_light_raw(size_t n_args, const mp_obj_t *args)
+{
+    if (n_args < 1) mp_raise_ValueError(MP_ERROR_TEXT("light_raw(id, group=0)"));
+    int id = (int)mp_obj_get_int(args[0]);
+    int group = (n_args > 1) ? (int)mp_obj_get_int(args[1]) : 0;
+    if (id < 0 || id > 3) mp_raise_ValueError(MP_ERROR_TEXT("id 0..3"));
+    enc_init_once();
+    int idx = (group ? 4 : 0) + id;
+    mp_int_t v;
+    portENTER_CRITICAL(&s_snap_mux);
+    v = (mp_int_t)s_snap.light_raw[idx];
+    portEXIT_CRITICAL(&s_snap_mux);
+    return mp_obj_new_int(v);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light_raw_obj, 1, 2, letu_light_raw);
+
 /* letu.tick_hz() -> FreeRTOS tick 频率（100 表示 pdMS_TO_TICKS(5)==0，采样任务会空转） */
 static mp_obj_t letu_tick_hz(void)
 {
@@ -1661,6 +1680,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_adc_err),     MP_ROM_PTR(&letu_adc_err_obj) },
     { MP_ROM_QSTR(MP_QSTR_light),       MP_ROM_PTR(&letu_light_obj) },
     { MP_ROM_QSTR(MP_QSTR_light4),      MP_ROM_PTR(&letu_light4_obj) },
+    { MP_ROM_QSTR(MP_QSTR_light_raw),    MP_ROM_PTR(&letu_light_raw_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_gyro_init),    MP_ROM_PTR(&letu_gyro_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_gyro_info),    MP_ROM_PTR(&letu_gyro_info_obj) },
