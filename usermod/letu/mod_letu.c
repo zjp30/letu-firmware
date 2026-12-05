@@ -1518,11 +1518,23 @@ static int64_t s_us_last_cnt = 0;
 static float us_measure_cm(int trig, int echo)
 {
     if (trig <= 0 || echo <= 0 || trig == echo) return -1.0f;
+
+    /* 复位后重配，避免这个脚上电时被 JTAG/USB 之类的默认功能占着 */
+    gpio_reset_pin((gpio_num_t)trig);
+    gpio_reset_pin((gpio_num_t)echo);
     gpio_set_direction((gpio_num_t)trig, GPIO_MODE_OUTPUT);
     gpio_set_direction((gpio_num_t)echo, GPIO_MODE_INPUT);
     gpio_set_pull_mode((gpio_num_t)echo, GPIO_PULLDOWN_ONLY);
-
     gpio_set_level((gpio_num_t)trig, 0);
+
+    /* 上一次的回波还没结束（模块没接好会一直是高），先等它落下来 */
+    {
+        int64_t w0 = esp_timer_get_time();
+        while (gpio_get_level((gpio_num_t)echo) == 1) {
+            if (esp_timer_get_time() - w0 > 5000) return -1.0f;
+        }
+    }
+
     esp_rom_delay_us(2);
     gpio_set_level((gpio_num_t)trig, 1);
     esp_rom_delay_us(12);
@@ -1530,11 +1542,11 @@ static float us_measure_cm(int trig, int echo)
 
     int64_t t0 = esp_timer_get_time();
     while (gpio_get_level((gpio_num_t)echo) == 0) {
-        if (esp_timer_get_time() - t0 > 30000) return -1.0f;
+        if (esp_timer_get_time() - t0 > 40000) return -1.0f;
     }
     int64_t s = esp_timer_get_time();
     while (gpio_get_level((gpio_num_t)echo) == 1) {
-        if (esp_timer_get_time() - s > 30000) return -1.0f;
+        if (esp_timer_get_time() - s > 40000) return -1.0f;
     }
     int64_t e = esp_timer_get_time();
     int us = (int)(e - s);
