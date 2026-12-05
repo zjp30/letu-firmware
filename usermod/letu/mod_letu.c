@@ -40,6 +40,8 @@
 static const int M_IN1[4] = {5, 7, 21, 11};
 static const int M_IN2[4] = {6, 38, 10, 12};
 static bool  s_dir[4]  = {true, true, true, true};
+/* 编码符号：由 letu.dir() 透传（dir=1 → +1，dir=0 → -1），必须先于 letu_dir 声明 */
+static int8_t s_enc_sign[4] = {1, 1, 1, 1};
 static int   s_four_wheel = 0;   /* 0=两驱（默认，与 C 化前一致，只驱动 M1/M2）；1=麦轮四驱 */
 static int8_t s_ch[4][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
 static int s_dbg[6] = {0, 0, 0, 0, 0, 0};
@@ -230,7 +232,6 @@ static const int ENC_A[4] = {13, 15, 36, 40};
 static const int ENC_B[4] = {14, 16, 35, 39};
 
 static volatile int32_t s_enc[4] = {0, 0, 0, 0};      /* ISR 路径累加器 */
-static int8_t s_enc_sign[4] = {1, 1, 1, 1};
 static bool s_enc_ready = false;
 static int s_enc_dbg[3] = {0, 0, 0};
 static volatile int32_t s_hits[8] = {0, 0, 0, 0, 0, 0, 0, 0};
