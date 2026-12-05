@@ -898,7 +898,7 @@ def light_view(group=0):
     """A/B 组光值四宫格：实时归一化值 + 可编辑的 最大值 H / 最小值 L。
 
     上下键在 4 个 H 和 4 个 L（共 8 项）之间移动光标；单击确定进入编辑，
-    编辑中上下键每次 ±100（值域 0~3000），再单击确定写回 /light_cal.json；长按返回。"""
+    编辑中上下键每次 ±100（值域 0~3500），再单击确定写回 /light_cal.json；长按返回。"""
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
@@ -918,12 +918,12 @@ def light_view(group=0):
             d = -1 if key == "up" else 1
             if edit:
                 i = sel // 2
-                k = 0 if (sel % 2 == 0) else 1
+                k = 1 if (sel % 2 == 0) else 0   # 偶数项是最大值 H(cal[i][1])
                 v = cal[i][k] + d * 100
                 if v < 0:
                     v = 0
-                elif v > 3000:
-                    v = 3000
+                elif v > 3500:
+                    v = 3500
                 cal[sel // 2][k] = v
             else:
                 sel = (sel + d) % 8
@@ -970,11 +970,11 @@ def light_view(group=0):
 
 
 def cal_page(group):
-    """A/B 组校准参数页：四宫格只用前两格 —— 左 速度、右 时间。
+    """A/B 组校准：四宫格 —— 1 速度、2 时间、3 前后退、4 左右摆。
 
-    上下键移光标、单击确定进入编辑，编辑中上下调数值，再单击确定＝用当前参数立刻开始校准。
-    速度 0~40 每阶 5（A 组默认 40、B 组默认 0），时间 0~1000ms 每阶 100（默认 500）。
-    长按返回（编辑中长按先退出编辑）。"""
+    上下键移光标；在 1/2 上单击确定进入数值编辑，编辑中上下调值，再确定＝用当前参数开跑；
+    在 3/4 上单击确定＝选这种模式立刻校准。速度 0~40 步 5（A 组默认 40、B 组默认 0），
+    时间 0~1000ms 步 100（默认 500）。长按返回。"""
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
@@ -985,8 +985,28 @@ def cal_page(group):
     name = "A" if group == 0 else "B"
     spd = 40 if group == 0 else 0
     tms = 500
+    mode = 0                      # 0 前后退 / 1 左右摆
     sel = 0
     edit = False
+
+    def _run(md):
+        MsgPage(["%s组校准中" % name, "前后退" if md == 0 else "左右摆", "请勿触碰"]).draw(oled)
+        try:
+            lo, hi = motorrun.CalLightSensor(md, spd, tms, group)
+        except Exception as e:
+            MsgPage(["校准失败", str(e)[:16]]).draw(oled)
+            time.sleep_ms(1500)
+            return
+        try:
+            lu.stop()
+        except Exception:
+            pass
+        beep("done")
+        MsgPage(["%s组完成" % name,
+                 "min %d~%d" % (min(lo), max(lo)),
+                 "max %d~%d" % (min(hi), max(hi))]).draw(oled)
+        time.sleep_ms(1800)
+
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
@@ -1014,33 +1034,35 @@ def cal_page(group):
                     elif tms > 1000:
                         tms = 1000
             else:
-                sel = 1 - sel
+                sel = (sel + d) % 4
         elif key == "ok":
             if edit:
                 edit = False
-                MsgPage(["%s组校准中" % name, "小车会前后动", "请勿触碰"]).draw(oled)
-                try:
-                    lo, hi = motorrun.CalLightSensor(0, spd, tms, group)
-                except Exception as e:
-                    MsgPage(["校准失败", str(e)[:16]]).draw(oled)
-                    time.sleep_ms(1500)
-                else:
-                    try:
-                        lu.stop()
-                    except Exception:
-                        pass
-                    beep("done")
-                    MsgPage(["%s组校准完成" % name,
-                             "min %d~%d" % (min(lo), max(lo)),
-                             "max %d~%d" % (min(hi), max(hi))]).draw(oled)
-                    time.sleep_ms(1800)
-            else:
+                _run(mode)
+            elif sel == 0 or sel == 1:
                 edit = True
+            else:
+                mode = 0 if sel == 2 else 1
+                _run(mode)
         oled.fill(0)
         _title("%s组校准" % name, "OK开始" if edit else "OK改")
         _grid2x2()
         _param_box(2, 15, "速度", spd, sel == 0, edit and sel == 0)
         _param_box(66, 15, "时间", tms, sel == 1, edit and sel == 1)
+        cx, cy = _cell_xy(2)
+        if sel == 2:
+            oled.rect(cx, cy, 62, 24, 1)
+        lw = oled.cwidth("前后退", 12)
+        oled.ctext("前后退", cx + (62 - lw) // 2, cy + 6, 1, 12)
+        if mode == 0:
+            oled.fill_rect(cx + 2, cy + 2, 3, 3, 1)
+        cx, cy = _cell_xy(3)
+        if sel == 3:
+            oled.rect(cx, cy, 62, 24, 1)
+        lw = oled.cwidth("左右摆", 12)
+        oled.ctext("左右摆", cx + (62 - lw) // 2, cy + 6, 1, 12)
+        if mode == 1:
+            oled.fill_rect(cx + 2, cy + 2, 3, 3, 1)
         oled.show()
         time.sleep_ms(50)
 
@@ -1059,72 +1081,62 @@ def light_menu():
 _MDIR_FILE = "/motor_dir.json"
 
 
-def _mdir_load():
-    """右轮（M2/M4）方向：0=正向（dir=0，编码计数取反补偿），1=反向。"""
+def _mdir_load(which=0):
+    """轮子方向：0=正向 1=反向。which 0=左轮(M1/M3)、1=右轮(M2/M4)。"""
     try:
         import json
         with open(_MDIR_FILE) as f:
             d = json.load(f)
-        return 1 if d.get("right", 0) else 0
+        return 1 if d.get("left" if which == 0 else "right", 0) else 0
     except Exception:
         return 0
 
 
-def _mdir_apply(lu, rev):
-    """下发右轮方向（编码计数符号一起翻），并把结果写进 flash。"""
+def _mdir_apply(lu, lrev, rrev):
+    """下发左右轮方向（编码计数符号一起翻），并把两侧状态写进 flash。"""
     try:
-        lu.dir(2, 0 if rev else 1)
-        lu.dir(4, 0 if rev else 1)
-        lu.enc_sign(2, -1 if rev else 1)
-        lu.enc_sign(4, -1 if rev else 1)
+        lu.dir(1, 0 if lrev else 1)
+        lu.dir(3, 0 if lrev else 1)
+        lu.dir(2, 0 if rrev else 1)
+        lu.dir(4, 0 if rrev else 1)
+        lu.enc_sign(1, -1 if lrev else 1)
+        lu.enc_sign(3, -1 if lrev else 1)
+        lu.enc_sign(2, -1 if rrev else 1)
+        lu.enc_sign(4, -1 if rrev else 1)
     except Exception:
         pass
     try:
         import json
         with open(_MDIR_FILE, "w") as f:
-            json.dump({"right": 1 if rev else 0}, f)
+            json.dump({"left": 1 if lrev else 0, "right": 1 if rrev else 0}, f)
     except Exception:
         pass
 
 
-def _mdir_page(rev):
-    """右轮方向页：上下键直接切换正向/反向（立刻生效并存 flash），确定或长按返回。"""
-    lu = _letu()
-    while True:
-        oled.fill(0)
-        _title("右轮方向", "OK返回")
-        s = "反向" if rev else "正向"
-        oled.ctext_c(s, 20, 1, 16)
-        oled.ctext_c("编码计数同向", 44, 1, 12)
-        oled.show()
-        key = KEYS.poll() if KEYS else None
-        if key == "back" or key == "ok":
-            return rev
-        if key == "up" or key == "dn":
-            rev = 0 if rev else 1
-            if lu is not None:
-                _mdir_apply(lu, rev)
-            beep("press")
-        time.sleep_ms(50)
-
-
 def motor_menu():
-    """内置测试 → 马达：四宫格两项 —— 1 右轮反向、2 运动测试。
+    """内置测试 → 马达：四宫格只画前两格 —— 1 左轮方向、2 运动测试。
 
-    上下键移光标，单击确定进入，长按返回。"""
-    rev = _mdir_load()
+    光标停格1 时单击确定＝本页直接改方向（不跳页），上下键切正向/反向并立刻存 flash，
+    再单击确定退出改动；格2 确定＝进运动测试。上下键移光标，长按返回。"""
+    lrev = _mdir_load(0)
+    rrev = _mdir_load(1)
     sel = 0
+    edit = False
     while True:
         oled.fill(0)
-        _title("马达", "OK进")
+        _title("马达", "OK改" if edit else "OK进")
         _grid2x2()
         cx, cy = _cell_xy(0)
         if sel == 0:
             oled.rect(cx, cy, 62, 24, 1)
-        lw0 = oled.cwidth("右轮", 12)
-        oled.ctext("右轮", cx + (62 - lw0) // 2, cy + 1, 1, 12)
-        s = "反向" if rev else "正向"
-        oled.ctext(s, cx + (62 - oled.cwidth(s, 12)) // 2, cy + 12, 1, 12)
+        s = "左轮反向" if lrev else "左轮正向"
+        w = oled.cwidth(s, 12)
+        x = cx + (62 - w) // 2
+        if edit:
+            oled.fill_rect(x - 2, cy + 7, w + 4, 15, 1)
+            oled.ctext(s, x, cy + 6, 0, 12)
+        else:
+            oled.ctext(s, x, cy + 6, 1, 12)
         cx2, cy2 = _cell_xy(1)
         if sel == 1:
             oled.rect(cx2, cy2, 62, 24, 1)
@@ -1133,16 +1145,23 @@ def motor_menu():
         oled.show()
         key = KEYS.poll() if KEYS else None
         if key == "back":
-            return None
-        if key == "up" or key == "dn":
-            sel = 1 - sel
+            if edit:
+                edit = False
+            else:
+                return None
+        elif key == "up" or key == "dn":
+            if edit:
+                lrev = 0 if lrev else 1
+                _mdir_apply(_letu(), lrev, rrev)
+                beep("press")
+            else:
+                sel = 1 - sel
         elif key == "ok":
             if sel == 0:
-                rev = _mdir_page(rev)
+                edit = not edit
             else:
                 motor_test()
         time.sleep_ms(50)
-
 
 def motor_test():
     """内置测试 → 马达 → 运动测试：四宫格速度条，0→100→0→-100→0 循环。
@@ -1151,7 +1170,7 @@ def motor_test():
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
-    _mdir_apply(lu, _mdir_load())
+    _mdir_apply(lu, _mdir_load(0), _mdir_load(1))
     spd = 0
     step = 4
     ph = 0          # 0 正向升 / 1 正向降 / 2 反向升 / 3 反向降
@@ -1382,6 +1401,97 @@ def gyro_page():
         ("看Yaw", icon_info, show_yaw),
     ], "陀螺仪", "当前" + ("倒置" if cur else "正装"))
 
+
+SPD_FILE = "/motor_tune.json"
+CON_FILE = "/contrast.txt"
+
+
+def _spd_get():
+    try:
+        import json
+        with open(SPD_FILE) as f:
+            return max(0, min(40, int(json.load(f).get("dead", 0))))
+    except Exception:
+        return 0
+
+
+def spd_page():
+    """修改数据 → 起步速度：0~40 的最小 PWM 补偿，上下每阶 5，确定存 flash，长按返回。"""
+    v = _spd_get()
+    while True:
+        oled.fill(0)
+        _title("起步速度", "OK存")
+        oled.ctext_c("%d" % v, 16, 1, 16)
+        oled.ctext_c("上下改 确定存", 40, 1, 12)
+        oled.show()
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            return None
+        if key == "up" or key == "dn":
+            v += -5 if key == "up" else 5
+            if v < 0:
+                v = 0
+            elif v > 40:
+                v = 40
+            beep("press")
+        elif key == "ok":
+            try:
+                import json
+                with open(SPD_FILE, "w") as f:
+                    json.dump({"dead": v}, f)
+            except Exception:
+                pass
+            try:
+                import motorrun
+                motorrun.reload_tune()
+            except Exception:
+                pass
+            beep("done")
+        time.sleep_ms(60)
+
+
+def _con_get():
+    try:
+        f = open(CON_FILE)
+        s = f.read()
+        f.close()
+        return max(0, min(255, int(s.strip())))
+    except Exception:
+        return 0x7F
+
+
+def contrast_page():
+    """系统设置 → 对比度：0~255 每阶 10，改一下立刻生效，确定存 flash，长按返回。"""
+    v = _con_get()
+    while True:
+        oled.fill(0)
+        _title("屏幕对比度", "OK存")
+        oled.ctext_c("%d" % v, 16, 1, 16)
+        oled.ctext_c("上下改 确定存", 40, 1, 12)
+        oled.show()
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            return None
+        if key == "up" or key == "dn":
+            v += -10 if key == "up" else 10
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            try:
+                oled.contrast(v)
+            except Exception:
+                pass
+            beep("press")
+        elif key == "ok":
+            try:
+                f = open(CON_FILE, "w")
+                f.write("%d" % v)
+                f.close()
+            except Exception:
+                pass
+            beep("done")
+        time.sleep_ms(60)
 
 VOL_NAMES = ("无声", "小声", "中声", "大声")
 
@@ -1818,6 +1928,10 @@ def run():
     except Exception:
         pass
     load_vol()                       # 恢复上次的音量档
+    try:
+        oled.contrast(_con_get())    # 恢复上次存的屏幕对比度
+    except Exception:
+        pass
     beep_off()
     beep("press")                    # 开机提示音：冷上电、软复位进来都响一声
     print("[menu] %s %s @%s 汉字源=%s 音量=%s oled尝试=%d/%dms" % (VER, OLED_CTRL, hex(OLED_ADDR),
@@ -1855,12 +1969,11 @@ def run():
         "data": GridView([
             ("陀螺仪", icon_info, gyro_page),
             ("循迹阈值", icon_data, None),
-            ("速度KP", icon_data, None),
-            ("速度KD", icon_data, None),
+            ("起步速度", icon_data, spd_page),
         ], "修改数据", lambda: "BLE " + _ble_state()),
         "sys": GridView([
             ("系统信息", icon_info, sys_info),
-            ("语言", icon_list, None),
+            ("对比度", icon_test, contrast_page),
             ("重置磁盘", icon_data, reset_page),
             ("声音", icon_test, vol_page),
         ], "系统设置", lambda: "BLE " + _ble_state()),
