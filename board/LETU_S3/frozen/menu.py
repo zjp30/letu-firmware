@@ -1253,7 +1253,7 @@ def gyro_yaw():
     if letu is None:
         return MsgPage(["没有 letu 模块", "固件不对", "刷 LetuRobot 固件"])
     _letu_sensor_up(letu)
-    inv = not gyro_flipped()
+    inv = gyro_flipped()
     try:
         letu.auto_bias(True)
         r = letu.gyro_init(inv)
@@ -1314,7 +1314,7 @@ def show_yaw():
     if letu is None:
         return MsgPage(["没有 letu 模块"])
     _letu_sensor_up(letu)
-    inv = not gyro_flipped()
+    inv = gyro_flipped()
     try:
         letu.auto_bias(True)
         r = letu.gyro_init(inv)
@@ -1323,6 +1323,7 @@ def show_yaw():
     if r != 0:
         return MsgPage(["陀螺仪没响应", "code %d" % r])
     letu.yaw_reset(0.0)
+    tag = "倒置" if inv else "正装"
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
@@ -1333,6 +1334,7 @@ def show_yaw():
         gz = letu.gyro_z()
         oled.fill(0)
         oled.ctext_c("确定清零 长按返回", 0, 1, 12)
+        oled.ctext(tag, 100, 20, 1, 12)      # 右上角标当前方向，方便一眼确认设置有没有生效
         oled.hline(0, 13, 128, 1)
         oled.ctext("YAW", 2, 20, 1, 12)
         oled.ctext("%.1f" % yaw, 52, 20, 1, 12)
@@ -1343,20 +1345,25 @@ def show_yaw():
 
 
 FLIP_FILE = "/gyro_flip.txt"
+_FLIP = False          # 文件读不到时的兜底缓存，保证本机切换至少当场生效
 
 
 def gyro_flipped():
     """陀螺仪是否倒装（板子装反时 Z 轴方向相反）。修改数据 → 陀螺倒置 里选，存 /gyro_flip.txt。"""
+    global _FLIP
     try:
         f = open(FLIP_FILE)
         s = f.read()
         f.close()
-        return s.strip() == "1"
+        _FLIP = s.strip() == "1"
     except Exception:
-        return False
+        pass                   # 读不到就沿用上次的值，不要一声不响退回“正装”
+    return _FLIP
 
 
 def set_flip(v):
+    global _FLIP
+    _FLIP = bool(v)
     try:
         f = open(FLIP_FILE, "w")
         f.write("1" if v else "0")
@@ -1380,7 +1387,7 @@ def _flip_pick(v):
     letu = _letu()
     if letu:
         try:
-            letu.gyro_invert(not v)     # 倒置 → C 侧 s_gz_inv=False
+            letu.gyro_invert(v)         # s_gz_inv = 是否倒置：正装 False(yaw=-raw) / 倒置 True(yaw=+raw)
             letu.yaw_reset(0.0)
         except Exception:
             pass
