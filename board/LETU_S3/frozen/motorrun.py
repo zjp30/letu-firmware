@@ -41,15 +41,48 @@ def _g(g):
 # 方向统一在这里配置：1 = 正向，0 = 反向。
 # 这台车 M2/M4 是镜像安装，所以默认给 (1, 0, 1, 0)，四轮物理上就是“同向”。
 # 想改某一路，直接调用 setMotorDirection(2, 0/1)，代码里不必再写负号。
+_DIR_FILE = "/motor_dir.json"
+
+
+def _dir_load():
+    """右轮(M2/M4)方向：0=正向（dir=0 + 编码取反），1=反向。存在 /motor_dir.json。"""
+    try:
+        with open(_DIR_FILE) as f:
+            d = json.load(f)
+        return 1 if d.get("right", 0) else 0
+    except Exception:
+        return 0
+
+
+def _dir_save(rev):
+    if _dir_load() == rev:
+        return
+    try:
+        with open(_DIR_FILE, "w") as f:
+            json.dump({"right": 1 if rev else 0}, f)
+    except Exception:
+        pass
+
+
 def setAllMotorDirections(m1, m2, m3, m4):
+    # 右侧两路镜像安装：dir=0 才是“右轮正向”，所以 m2 直接决定右轮方向并写 flash
     letu.dir(1, m1)
     letu.dir(2, m2)
     letu.dir(3, m3)
     letu.dir(4, m4)
+    rev = 0 if m2 else 1
+    letu.enc_sign(2, -1 if rev == 0 else 1)
+    letu.enc_sign(4, -1 if rev == 0 else 1)
+    _dir_save(rev)
 
 
 def setMotorDirection(motorNo, forward):
     letu.dir(motorNo, forward)
+    if motorNo == 2 or motorNo == 4:
+        rev = 0 if forward else 1
+        letu.enc_sign(2, -1 if rev == 0 else 1)
+        letu.enc_sign(4, -1 if rev == 0 else 1)
+        _dir_save(rev)
 
 
 def motorRun12(l, r):
@@ -67,10 +100,9 @@ def motorControl(motorNo, speed):
 #   电机：方向位翻成反向（dir=0），代码里四路一律同号，物理上就是同向
 #   编码器：M2/M4 物理前进计数为负 -> 这里翻符号，让四路"前进都为正"
 # 实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转（+263°/0.8s）
-setAllMotorDirections(1, 0, 1, 0)
-letu.enc_sign(2, -1)
-letu.enc_sign(4, -1)
-
+# 方向也从 flash 取：板载菜单改过右轮方向，程序里不写方向也照样生效
+_RV = _dir_load()
+setAllMotorDirections(1, 0 if _RV == 0 else 1, 1, 0 if _RV == 0 else 1)
 
 # ---------------- 蜂鸣器 ----------------
 def MC_SPEAKER(msec=100, times=1):
