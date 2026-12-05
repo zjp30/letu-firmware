@@ -77,7 +77,7 @@ def setGyroFlip(flipped):
     except Exception:
         pass
     try:
-        letu.gyro_invert(1 if flipped else 0)
+        letu.gyro_invert(0 if flipped else 1)
     except Exception:
         pass
     try:
@@ -297,18 +297,19 @@ class LetuEncoder:
     def getTemperature(self):
         return letu.temp()
 
-    # ==================== 单电机转到目标角度 ====================
-    def EncMotorRunAngle(self, motorNo, KP, maxSpd, targetAngle):
+    # ==================== 单电机转到目标编码数 ====================
+    def EncMotorRunAngle(self, motorNo, KP, maxSpd, targetCount):
+        """按编码器计数走：targetCount 就是编码数，不是角度。
+        一圈 1040 编码，想转半圈给 520；正数正向、负数反向。"""
         self.resetEncoders()
         time.sleep_us(100)
 
         MIN_SPEED = 12
         CTRL_INTERVAL = 10
-        ANGLE_ERR = 1.0
+        PULSE_ERR = 1                 # 死区：差 1 个编码以内就算到位
         STUCK_LIMIT = 50
 
-        pulsePerDeg = self.encoderPerRotation / 360.0
-        targetPulse = int(targetAngle * pulsePerDeg)
+        targetPulse = int(targetCount)
         startEnc = self.getenc_count(motorNo)
         lastTime = time.ticks_ms()
 
@@ -334,7 +335,7 @@ class LetuEncoder:
                     stuckCount = 0
                 lastEncValue = currEnc
 
-                if abs(pulseErr) < ANGLE_ERR * pulsePerDeg:
+                if abs(pulseErr) < PULSE_ERR:
                     break
 
                 progress = abs(nowPulse) / (abs(targetPulse) + 1.0)
@@ -508,20 +509,29 @@ class LetuEncoder:
 
                 raw_correction = kp * sync_error + syncKi * sync_integral + syncKd * D
                 # 抗积分饱和：输出没饱和且误差超过死区才积分
-                if -30.0 < raw_correction < 30.0 and abs(sync_error) > deadBand:
+                if abs(raw_correction) < 30.0 and abs(sync_error) > deadBand:
                     sync_integral = _constrain(sync_integral + sync_error, -I_LIMIT, I_LIMIT)
-                correction = _constrain(raw_correction, -30.0, 30.0)
+
+                # 差速限幅：最多吃掉当前速度的 45%。
+                # 以前是直接 clamp 到 ±30，起步时两轮编码差几十个数就让 correction 打满，
+                # 慢的那一侧被压成 0 甚至负数，看起来就是“只有一个轮子在转”。
+                corr_lim = max(4.0, currentSpeed * 0.45)
+                correction = _constrain(raw_correction, -corr_lim, corr_lim)
                 sync_errorLast = sync_error
 
                 if forward:
                     L = currentSpeed - correction
                     R = currentSpeed + correction
+                    floor = minSpeed * 0.4
+                    L = _constrain(L, floor, MAX_SPEED_LIMIT)
+                    R = _constrain(R, floor, MAX_SPEED_LIMIT)
                 else:
                     L = -currentSpeed - correction
                     R = -currentSpeed + correction
+                    ceil = -minSpeed * 0.4
+                    L = _constrain(L, -MAX_SPEED_LIMIT, ceil)
+                    R = _constrain(R, -MAX_SPEED_LIMIT, ceil)
 
-                L = _constrain(L, -100, 100)
-                R = _constrain(R, -100, 100)
                 _run12(L, R)
         finally:
             _run12(0, 0)
