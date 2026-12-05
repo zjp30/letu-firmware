@@ -778,11 +778,31 @@ def _cell_xy(i, y0=14):
 
 
 def _title(left, right=""):
-    """统一标题栏：左边标题、右边小字，下方一条分隔线。"""
+    """统一标题栏：左边标题、右边小字，下方一条分隔线。右边按真实像素宽贴右。"""
     oled.ctext(left, 2, 0, 1, 12)
     if right:
-        oled.ctext(right, 126 - len(right) * 6, 0, 1, 12)
+        x = 126 - oled.cwidth(right, 12)      # 汉字 12px、ASCII 6px，不能按字符数算
+        if x < 2:
+            x = 2
+        oled.ctext(right, x, 0, 1, 12)
     oled.hline(0, 13, 128, 1)
+
+
+def _cal_flash(group):
+    """直接从 flash 的 /light_cal.json 读某组标定，返回 [[lo,hi] x4]。
+
+    不走 motorrun 的内存副本，保证屏幕上 H/L 就是上次校准存进 flash 的那一对值；
+    读不到（没校准过）就退回 0~4095。"""
+    try:
+        import json
+        with open("/light_cal.json") as f:
+            d = json.load(f)
+        c = d["cal"]["B" if group else "A"]
+        if len(c) >= 4:
+            return [[int(c[i][0]), int(c[i][1])] for i in range(4)]
+    except Exception:
+        pass
+    return [[0, 4095] for _ in range(4)]
 
 
 def enc_test():
@@ -814,11 +834,11 @@ def enc_test():
         _grid2x2()
         for i in range(4):
             cx, cy = _cell_xy(i)
-            oled.text("M%d" % (i + 1), cx, cy + 1, 1)
+            oled.text("M%d" % (i + 1), cx + 24, cy + 3, 1)      # 标签在格内水平居中
             s = "%d" % enc[i]
             if len(s) > 7:           # 7 位以上右截断，保证不越格
                 s = s[-7:]
-            oled.ctext(s, cx + 62 - len(s) * 6, cy + 10, 1, 12)
+            oled.ctext(s, cx + (60 - len(s) * 6) // 2, cy + 13, 1, 12)
         oled.show()
         time.sleep_ms(60)
 
@@ -832,11 +852,8 @@ def light_test():
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
     _letu_sensor_up(lu)
-    try:
-        import motorrun
-    except Exception:
-        motorrun = None
     page = 0
+    cals = [_cal_flash(0), _cal_flash(1)]
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
@@ -844,22 +861,13 @@ def light_test():
         if key == "up" or key == "dn":
             page = 1 - page
         elif key == "ok":
-            if motorrun:
-                try:
-                    motorrun._load()
-                    beep("press")
-                except Exception:
-                    pass
+            cals = [_cal_flash(0), _cal_flash(1)]      # 重读 flash 里存的标定值
+            beep("press")
         try:
             raw = lu.light4(page)
         except Exception:
             raw = (-1, -1, -1, -1)
-        cal = None
-        if motorrun:
-            try:
-                cal = motorrun._cal["B" if page else "A"]
-            except Exception:
-                cal = None
+        cal = cals[page]
         oled.fill(0)
         _title("光电 %s组" % ("A" if page == 0 else "B"), "OK重读")
         _grid2x2()
@@ -883,7 +891,7 @@ def light_test():
                 elif nv > 100:
                     nv = 100
             s = "--" if nv < 0 else "%d" % nv
-            oled.ctext(s, cx + 62 - len(s) * 6, cy + 1, 1, 12)
+            oled.ctext(s, cx + 59 - len(s) * 6, cy + 1, 1, 12)   # 归一化值整体左移 3px
             oled.ctext("H%d L%d" % (hi, lo), cx, cy + 12, 1, 12)
         oled.show()
         time.sleep_ms(80)
@@ -919,11 +927,8 @@ def motor_test():
     try:
         while True:
             key = KEYS.poll() if KEYS else None
-            if key == "back":
+            if key == "back" or key == "ok":     # 运行中单击 D46 直接退出测试
                 break
-            if key == "ok":
-                spd = 0
-                ph = 0
             if ph == 0:
                 spd += step
                 if spd >= 100:
