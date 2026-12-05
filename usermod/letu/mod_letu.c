@@ -2124,6 +2124,26 @@ static mp_obj_t letu_enc_motor_count(size_t n, const mp_obj_t *a)
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_motor_count_obj, 4, 4, letu_enc_motor_count);
 
 /* ---------- 按周长算的转体角度（EncoderPID_TurnAngle） ---------- */
+/* 编码原地转角（C 闭环）。
+ * 硬约束：不管出现什么情况，函数都必须在有限时间内返回并刹停。
+ * 五种出口都记进 s_td_*，屏幕「编码器」页标题栏和 letu.enc_turn_diag() 都能读到
+ * 到底是到位、总超时、编码不动，还是来回摆动收不住。 */
+static volatile int s_td_target = 0;   /* 本次目标计数（两轮平均） */
+static volatile int s_td_travel = 0;   /* 退出时实际走到多少 */
+static volatile int s_td_ms = 0;       /* 本次耗时 ms */
+static volatile int s_td_code = -1;    /* 0到位 1总超时 2编码不动 3来回摆动 4收敛超时 */
+
+static mp_obj_t letu_enc_turn_diag(void)
+{
+    mp_obj_t t[4];
+    t[0] = mp_obj_new_int(s_td_target);
+    t[1] = mp_obj_new_int(s_td_travel);
+    t[2] = mp_obj_new_int(s_td_ms);
+    t[3] = mp_obj_new_int(s_td_code);
+    return mp_obj_new_tuple(4, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(letu_enc_turn_diag_obj, letu_enc_turn_diag);
+
 static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
 {
     float kp = (float)mp_obj_get_float(a[0]);
@@ -2136,6 +2156,7 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
     const int MIN = 12, MAX = 100;
 
     lf_reset();
+    if (encPR <= 0.0f || wheelD <= 0.0f) { c_run12(0, 0); return mp_const_none; }
     float cmPerEnc = (wheelD * PI_F) / encPR;
     int target = (int)(fabsf((wheelbase * PI_F * angle / 360.0f) / cmPerEnc));
     if (target < 1) { c_run12(0, 0); return mp_const_none; }
@@ -2150,20 +2171,24 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
     int64_t tStart = esp_timer_get_time();
     int64_t lastMoveT = tStart;
     int lastTravel = -1;
+    int travel = 0;
+    int code = 1;
 
-    while (((abs((int)(c_enc_get(0) - s1)) + abs((int)(c_enc_get(1) - s2))) / 2) < target) {
+    for (;;) {
         c_abort_tick();
         int64_t nowUs = esp_timer_get_time();
-        if (nowUs - tStart > 8000000) break;            /* 总超时 8s，绝不死转 */
         int c1 = (int)(c_enc_get(0) - s1);
         int c2 = (int)(c_enc_get(1) - s2);
-        int travel = (abs(c1) + abs(c2)) / 2;
+        travel = (abs(c1) + abs(c2)) / 2;
+        if (travel >= target) { code = 0; break; }              /* 到位：先刹停，再进收敛 */
+        if (nowUs - tStart > 6000000) { code = 1; break; }      /* 总超时 6s：绝不死转 */
         if (travel != lastTravel) { lastTravel = travel; lastMoveT = nowUs; }
-        else if (nowUs - lastMoveT > 600000) break;     /* 编码 600ms 不动：打滑或卡住 */
+        else if (nowUs - lastMoveT > 400000) { code = 2; break; }  /* 轮子 400ms 不动：卡住/打滑 */
+
         float speed;
-        if (travel < acc) speed = MIN + (maxSpeed - MIN) * c_smooth((float)travel / acc);
+        if (travel < acc) speed = (float)MIN + (maxSpeed - MIN) * c_smooth((float)travel / acc);
         else if (travel < target - dec) speed = (float)maxSpeed;
-        else speed = MIN + (maxSpeed - MIN) * c_smooth((float)(target - travel) / dec);
+        else speed = (float)MIN + (maxSpeed - MIN) * c_smooth((float)(target - travel) / dec);
         speed = C_LIM(speed, (float)MIN, (float)MAX);
 
         e = (float)(c1 + c2);
@@ -2178,36 +2203,34 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
         esp_rom_delay_us(1000);
     }
 
-    /* 到位收敛：差速微调；摆动次数/时间都封顶，避免在死区来回顶到天荒地老 */
-    int locked = 0;
-    int64_t stableT = 0;
-    int64_t tConv = esp_timer_get_time();
-    int flips = 0, prevSign = 0;
-    while (1) {
-        c_abort_tick();
-        if (esp_timer_get_time() - tConv > 2500000) break;
-        int c1 = (int)(c_enc_get(0) - s1);
-        int c2 = (int)(c_enc_get(1) - s2);
-        int travel = (abs(c1) + abs(c2)) / 2;
-        float err = (float)(travel - target);
-        int sgn = err > 0 ? 1 : (err < 0 ? -1 : 0);
-        if (sgn != 0 && prevSign != 0 && sgn != prevSign) { if (++flips >= 6) break; }
-        if (sgn != 0) prevSign = sgn;
-        float fix = C_LIM(err * 2.0f, -20.0f, 20.0f);
-        if (fabsf(err) <= 6.0f) {
-            if (!locked) { locked = 1; stableT = esp_timer_get_time(); }
-            else if (esp_timer_get_time() - stableT > 120000) break;
-            c_run12(0, 0);
-        } else {
-            locked = 0;
+    if (code == 0) {
+        int64_t tConv = esp_timer_get_time();
+        int flips = 0, prevSign = 0;
+        code = 4;
+        for (;;) {
+            c_abort_tick();
+            if (esp_timer_get_time() - tConv > 2000000) break;      /* 收敛 2s 封顶 */
+            int c1 = (int)(c_enc_get(0) - s1);
+            int c2 = (int)(c_enc_get(1) - s2);
+            travel = (abs(c1) + abs(c2)) / 2;
+            float err = (float)(travel - target);
+            if (fabsf(err) <= 4.0f) { code = 0; break; }             /* 差 4 counts 即算到位，不要再磨 */
+            int sgn = err > 0 ? 1 : -1;
+            if (prevSign != 0 && sgn != prevSign) { if (++flips >= 4) { code = 3; break; } }
+            prevSign = sgn;
+            float fix = C_LIM(err * 2.0f, -20.0f, 20.0f);
             c_run12(cw ? (int)fix : -(int)fix, cw ? -(int)fix : (int)fix);
+            esp_rom_delay_us(2000);
         }
-        esp_rom_delay_us(2000);
     }
+
     c_run12(0, 0);
+    s_td_target = target;
+    s_td_travel = travel;
+    s_td_ms = (int)((esp_timer_get_time() - tStart) / 1000);
+    s_td_code = code;
     return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_turn_angle_obj, 3, 6, letu_enc_turn_angle);
+}static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_turn_angle_obj, 3, 6, letu_enc_turn_angle);
 
 /* ---------- 编码直行 + 数路口（EncoderPID_move_Straightline_seeline） ---------- */
 static mp_obj_t letu_enc_line_junction(size_t n_args, const mp_obj_t *a)
@@ -3487,6 +3510,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_encoder_brake),     MP_ROM_PTR(&letu_encoder_brake_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_motor_count),   MP_ROM_PTR(&letu_enc_motor_count_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_turn_angle),    MP_ROM_PTR(&letu_enc_turn_angle_obj) },
+    { MP_ROM_QSTR(MP_QSTR_enc_turn_diag),     MP_ROM_PTR(&letu_enc_turn_diag_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_line_junction), MP_ROM_PTR(&letu_enc_line_junction_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_straight_step), MP_ROM_PTR(&letu_enc_straight_step_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_two_line),      MP_ROM_PTR(&letu_enc_two_line_obj) },

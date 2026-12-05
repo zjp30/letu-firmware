@@ -871,7 +871,14 @@ def enc_test():
         except Exception:
             enc = (0, 0, 0, 0)
         oled.fill(0)
-        _title("编码器", "OK清零")
+        tag = "OK清零"
+        try:                              # 标题右角显示上一次原地转角的结果：实际/目标 [E退出码]
+            td = lu.enc_turn_diag()
+            if td[3] >= 0:
+                tag = ("" if td[3] == 0 else "E%d " % td[3]) + "%d/%d" % (td[1], td[0])
+        except Exception:
+            pass
+        _title("编码器", tag)
         _grid2x2()
         for i in range(4):
             cx, cy = _cell_xy(i)
