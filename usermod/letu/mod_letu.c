@@ -40,7 +40,7 @@
 static const int M_IN1[4] = {5, 7, 21, 11};
 static const int M_IN2[4] = {6, 38, 10, 12};
 static bool  s_dir[4]  = {true, true, true, true};
-static int   s_four_wheel = 1;   /* 1=麦轮四驱（默认，四路同发）；0=两驱（只有 M1/M2） */
+static int   s_four_wheel = 0;   /* 0=两驱（默认，与 C 化前一致，只驱动 M1/M2）；1=麦轮四驱 */
 static int8_t s_ch[4][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
 static int s_dbg[6] = {0, 0, 0, 0, 0, 0};
 
@@ -1330,6 +1330,9 @@ static int c_on_line(int v, int yuzhi)
 
 static int64_t c_enc_get(int i)
 {
+    /* C 闭环不再经过 Python 的 letu.enc()，这里保证 PCNT 已经装好；
+     * 否则 s_snap.enc 恒为 0，闭环会以为“一点没动”，车要么不动要么一直推。 */
+    enc_init_once();
     int64_t v;
     portENTER_CRITICAL(&s_snap_mux);
     v = s_snap.enc[i];
@@ -2366,6 +2369,7 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
     const float ANG_INT_LIMIT = 60.0f;
     const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 10000, STABLE_US = 80000;
 
+    if (!s_gyro_ok) mp_raise_ValueError(MP_ERROR_TEXT("gyro not init: put InitGyro first"));
     if (fabsf(targetAngle) < 0.01f) { c_run12(0, 0); return mp_const_none; }
     if (maxTurnRate < 0) maxTurnRate = -maxTurnRate;
 
@@ -2456,6 +2460,7 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
     const float ANG_INT_LIMIT = 60.0f, MAX_PWM = 100.0f;
     const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 10000, STABLE_US = 80000;
 
+    if (!s_gyro_ok) mp_raise_ValueError(MP_ERROR_TEXT("gyro not init: put InitGyro first"));
     if (fabsf(targetAngle) < 0.01f) { c_run12(0, 0); return mp_const_none; }
     if (maxTurnRate < 0) maxTurnRate = -maxTurnRate;
 
