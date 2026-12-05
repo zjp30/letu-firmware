@@ -2433,8 +2433,11 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
         float angleErr = targetAngle - currAngle;
         float absErr = fabsf(angleErr);
 
+        /* 卡死检测只在离目标还远时算数：已经进 ±6° 还“卡死”，其实是 PWM
+         * 太小顶不过死区，这时加力会把已到位的车再推出去 —— 就是“停住后又
+         * 往前抖一下”。接近目标时不准加力。 */
         if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; stuckN = 0; }
-        else if (now - yawRefT > 200000) {
+        else if (absErr > 6.0f && now - yawRefT > 200000) {
             if (++stuckN >= 3) break;      /* 加力三次仍不动：认定推不动，收工 */
             yawRefT = now;
         }
@@ -2540,8 +2543,11 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
         float angleErr = targetAngle - currAngle;
         float absErr = fabsf(angleErr);
 
+        /* 卡死检测只在离目标还远时算数：已经进 ±6° 还“卡死”，其实是 PWM
+         * 太小顶不过死区，这时加力会把已到位的车再推出去 —— 就是“停住后又
+         * 往前抖一下”。接近目标时不准加力。 */
         if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; stuckN = 0; }
-        else if (now - yawRefT > 200000) {
+        else if (absErr > 6.0f && now - yawRefT > 200000) {
             if (++stuckN >= 3) break;      /* 加力三次仍不动：认定推不动，收工 */
             yawRefT = now;
         }
