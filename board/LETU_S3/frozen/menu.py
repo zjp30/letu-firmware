@@ -997,7 +997,7 @@ def cal_page(group):
     """A/B 组校准：四宫格 —— 1 速度、2 时间、3 前后退、4 左右摆。
 
     上下键移光标；在 1/2 上单击确定进入数值编辑，编辑中上下调值，再确定＝用当前参数开跑；
-    在 3/4 上单击确定＝选这种模式立刻校准。速度 0~40 步 5（A 组默认 40、B 组默认 0），
+    在 3/4 上单击确定＝选这种模式立刻校准。速度 0~40 步 5（A 组默认 15、B 组默认 0），
     时间 0~1000ms 步 100（默认 500）。长按返回。"""
     lu = _letu()
     if lu is None:
@@ -1007,7 +1007,7 @@ def cal_page(group):
     except Exception:
         return MsgPage(["没有 motorrun", "固件不对"])
     name = "A" if group == 0 else "B"
-    spd = 40 if group == 0 else 0
+    spd = 15 if group == 0 else 0
     tms = 500
     mode = 0                      # 0 前后退 / 1 左右摆
     sel = 0
