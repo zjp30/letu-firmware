@@ -121,6 +121,10 @@ def _load_tune():
             _dead = max(0, min(40, int(json.load(f).get("dead", 20))))
     except Exception:
         _dead = 20
+    try:
+        letu.dead(_dead)      # 同步给 C 端闭环（巡线/编码/陀螺仪）
+    except Exception:
+        pass
 
 
 def reload_tune():
