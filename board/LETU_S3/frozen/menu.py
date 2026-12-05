@@ -843,16 +843,15 @@ def enc_test():
         time.sleep_ms(60)
 
 
-def light_test():
-    """内置测试 → 光电：A/B 两组各一页四宫格，每格 最大值 H / 最小值 L / 实时归一化值。
+def light_view(group=0):
+    """A/B 组光值四宫格：每格 最大值 H / 最小值 L / 实时归一化值。
 
-    上下键翻 A、B 组，确定键重读 /light_cal.json 的标定值，长按返回。
-    归一化公式和 motorrun.GetLightVal 完全一致：(raw-lo)*100/(hi-lo)，夹到 0~100。"""
+    上下键在 A、B 两组之间翻页，确定键重读 flash 里的标定值，长按返回。"""
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
     _letu_sensor_up(lu)
-    page = 0
+    page = 1 if group else 0
     cals = [_cal_flash(0), _cal_flash(1)]
     while True:
         key = KEYS.poll() if KEYS else None
@@ -897,6 +896,74 @@ def light_test():
         time.sleep_ms(80)
 
 
+def cal_page(group):
+    """A/B 组光电校准：自动前后扫描（mode=0），速度在本页用上下键调，步进 10。
+
+    A 组默认速度 40；B 组默认 0（车不动，只采静态反射值）。
+    确定开始（车会自己前后动，最好悬空或放线上），长按返回。"""
+    lu = _letu()
+    if lu is None:
+        return MsgPage(["没有 letu 模块", "固件不对"])
+    try:
+        import motorrun
+    except Exception:
+        return MsgPage(["没有 motorrun", "固件不对"])
+    name = "A" if group == 0 else "B"
+    spd = 40 if group == 0 else 0
+    while True:
+        key = KEYS.poll() if KEYS else None
+        if key == "back":
+            try:
+                lu.stop()
+            except Exception:
+                pass
+            return None
+        if key == "up":
+            spd += 10
+            if spd > 100:
+                spd = 100
+        elif key == "dn":
+            spd -= 10
+            if spd < 0:
+                spd = 0
+        elif key == "ok":
+            MsgPage(["%s组校准中" % name, "小车会前后动", "请勿触碰"]).draw(oled)
+            try:
+                lo, hi = motorrun.CalLightSensor(0, spd, 1000, group)
+            except Exception as e:
+                MsgPage(["校准失败", str(e)[:16]]).draw(oled)
+                time.sleep_ms(1500)
+            else:
+                try:
+                    lu.stop()
+                except Exception:
+                    pass
+                beep("done")
+                MsgPage(["%s组校准完成" % name,
+                         "min %d~%d" % (min(lo), max(lo)),
+                         "max %d~%d" % (min(hi), max(hi))]).draw(oled)
+                time.sleep_ms(1800)
+        oled.fill(0)
+        _title("%s组校准" % name, "OK开始")
+        oled.ctext_c("速度 %d" % spd, 16, 1, 12)
+        oled.ctext_c("上下键调速", 32, 1, 12)
+        oled.ctext_c("确定开始 长按返回", 46, 1, 12)
+        oled.show()
+        time.sleep_ms(50)
+
+
+def light_menu():
+    """内置测试 → 光电：二级四宫格（A/B 组校准、A/B 组光值）。"""
+    lu = _letu()
+    if lu is None:
+        return MsgPage(["没有 letu 模块", "固件不对"])
+    return GridView([
+        ("A组校准", icon_data, lambda: cal_page(0)),
+        ("B组校准", icon_data, lambda: cal_page(1)),
+        ("A组光值", icon_light, lambda: light_view(0)),
+        ("B组光值", icon_light, lambda: light_view(1)),
+    ], "光电测试", lambda: "BLE " + _ble_state())
+
 def motor_test():
     """内置测试 → 马达：先提示悬空，确定后四电机 0→100→0→-100→0 循环，四宫格速度条。
 
@@ -904,7 +971,7 @@ def motor_test():
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
-    MsgPage(["电机自动测试", "请把小车悬空！", "确定开始", "长按返回"]).draw(oled)
+    MsgPage(["电机自动测试", "请把小车悬空", "确定开始", "长按返回"]).draw(oled)
     while True:
         key = KEYS.poll() if KEYS else None
         if key == "back":
@@ -927,8 +994,11 @@ def motor_test():
     try:
         while True:
             key = KEYS.poll() if KEYS else None
-            if key == "back" or key == "ok":     # 运行中单击 D46 直接退出测试
+            if key == "back":
                 break
+            if key == "ok":                  # 单击确定：速度归 0 重新来一遍（长按才退出）
+                spd = 0
+                ph = 0
             if ph == 0:
                 spd += step
                 if spd >= 100:
@@ -1607,7 +1677,7 @@ def run():
         "test": GridView([
             ("编码器", icon_data, enc_test),
             ("陀螺仪", icon_info, gyro_yaw),
-            ("光电", icon_light, light_test),
+            ("光电", icon_light, light_menu),
             ("马达", icon_play, motor_test),
         ], "内置测试", lambda: "BLE " + _ble_state()),
         "data": GridView([
