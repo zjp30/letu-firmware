@@ -1289,10 +1289,15 @@ static mp_obj_t letu_line_mode_fn(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_mode_obj, 0, 1, letu_line_mode_fn);
 
+/* (左, 右) 逻辑速度 → 四路电机，四路一律同号。
+ * 这台车 M2/M4 的方向位是反向（motorrun 默认 1,0,1,0），物理上四轮同向；
+ * 所以 l==r 是直行、l==-r 是原地自转。只驱动 M1/M2 会让麦轮两轮打滑，车看着不动。 */
 static void c_run12(int l, int r)
 {
     motor_apply(1, l);
     motor_apply(2, r);
+    motor_apply(3, l);
+    motor_apply(4, r);
 }
 
 /* 闭环直出：不带死区抬升，用于陀螺仪转角/公转这类“PWM 就是控制量”的场合 */
@@ -1300,6 +1305,8 @@ static void c_run12_raw(int l, int r)
 {
     motor_apply_ex(1, l, 0);
     motor_apply_ex(2, r, 0);
+    motor_apply_ex(3, l, 0);
+    motor_apply_ex(4, r, 0);
 }
 
 static int c_on_line(int v, int yuzhi)
