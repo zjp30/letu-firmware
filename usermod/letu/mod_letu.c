@@ -500,7 +500,7 @@ static bool  s_gyro_ok = false;
 static int   s_gyro_err = 0;       /* init 失败时的 i2c 错误码 */
 static int   s_last_i2c_err = 0;   /* 最近一次 cmd_begin 返回码 */
 static uint8_t s_gyro_who = 0;
-static bool  s_gz_inv = true;      /* 与原库 gyroZInvert 默认值一致 */
+static bool  s_gz_inv = false;     /* false=正装(yaw=-raw) / true=倒置(yaw=+raw)，与 /gyro_flip.txt 一致 */
 static float s_gbias[3] = {0.0f, 0.0f, 0.0f};
 static float s_yaw_raw = 0.0f;     /* 未 invert 的积分角 */
 static int64_t s_mpu_last_us = 0;
@@ -664,12 +664,13 @@ static void mpu_step(int64_t now_us)
     }
 }
 
-/* letu.gyro_init([invert=True, dlpf=0]) -> 0 成功 / -1 whoami 不对 / -2 i2c 不通
+/* letu.gyro_init([flip=False, dlpf=0]) -> 0 成功 / -1 whoami 不对 / -2 i2c 不通
+ * flip=False 正装（yaw=-raw），flip=True 倒置（yaw=+raw）。
  * 等价于原库 mpu.begin() + mpu.calcGyroOffsets()（500 次 ×1ms）。
  * 必须先把机器静止放好，和原 Arduino 流程一样。 */
 static mp_obj_t letu_gyro_init(size_t n_args, const mp_obj_t *args)
 {
-    bool invert = (n_args > 0) ? mp_obj_get_int(args[0]) != 0 : true;
+    bool invert = (n_args > 0) ? mp_obj_get_int(args[0]) != 0 : false;
     int dlpf = (n_args > 1) ? (int)mp_obj_get_int(args[1]) : 0;
 
     s_gz_inv = invert;
@@ -802,10 +803,10 @@ static MP_DEFINE_CONST_FUN_OBJ_0(letu_temp_obj, letu_temp);
 static mp_obj_t letu_gyro_invert(mp_obj_t b)
 {
     s_gz_inv = mp_obj_is_true(b);
-    /* 方向也落 flash（1 = 倒置），屏幕和米思齐下次都读这一份 */
+    /* 方向也落 flash（'1' = 倒置 / '0' = 正装），屏幕和米思齐下次都读这一份 */
     FILE *f = fopen("/gyro_flip.txt", "w");
     if (f != NULL) {
-        fputc(s_gz_inv ? '0' : '1', f);
+        fputc(s_gz_inv ? '1' : '0', f);
         fclose(f);
     }
     return mp_const_none;
@@ -951,7 +952,7 @@ static void letu_sensor_task(void *arg)
 }
 
 /* 上电/换进程时按菜单存的 /gyro_flip.txt 定 Z 轴方向：
-   '1' = 倒置 -> s_gz_inv = false，'0' = 正装 -> s_gz_inv = true。
+   '1' = 倒置 -> s_gz_inv = true（yaw = +raw），'0' = 正装 -> s_gz_inv = false（yaw = -raw）。
    这样米思齐程序里即使没放“陀螺仪初始化”块，yaw 方向也和屏幕（看Yaw）一致。 */
 static void gyro_dir_from_file(void)
 {
@@ -959,8 +960,8 @@ static void gyro_dir_from_file(void)
     if (f == NULL) return;
     int c = fgetc(f);
     fclose(f);
-    if (c == '1') s_gz_inv = false;
-    else if (c == '0') s_gz_inv = true;
+    if (c == '1') s_gz_inv = true;      /* 倒置：Z 轴反号，yaw 取 +raw */
+    else if (c == '0') s_gz_inv = false; /* 正装：yaw 取 -raw */
 }
 
 static void sensor_task_start(void)
