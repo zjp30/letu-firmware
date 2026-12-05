@@ -2125,13 +2125,21 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_motor_count_obj, 4, 4, letu_
 
 /* ---------- 按周长算的转体角度（EncoderPID_TurnAngle） ---------- */
 /* 编码原地转角（C 闭环）。
- * 硬约束：不管出现什么情况，函数都必须在有限时间内返回并刹停。
- * 五种出口都记进 s_td_*，屏幕「编码器」页标题栏和 letu.enc_turn_diag() 都能读到
- * 到底是到位、总超时、编码不动，还是来回摆动收不住。 */
-static volatile int s_td_target = 0;   /* 本次目标计数（两轮平均） */
-static volatile int s_td_travel = 0;   /* 退出时实际走到多少 */
-static volatile int s_td_ms = 0;       /* 本次耗时 ms */
-static volatile int s_td_code = -1;    /* 0到位 1总超时 2编码不动 3来回摆动 4收敛超时 */
+ * 到位判据用“两轮净位移的较小值”，不是平均值：
+ *   自转时两轮对称各走 target 计数，取 min 意味着两轮都到才算到；
+ *   某一轮编码线松了/PCNT 丢了，min 不涨 → 立刻按“编码不动”停，
+ *   绝不会像平均值那样只按一半计数判断，导致实际转过头一倍。
+ * 五种出口都记进 s_td_*，屏幕「编码器」页标题栏和 letu.enc_turn_diag() 都能读到。 */
+static volatile int s_td_target = 0;
+static volatile int s_td_travel = 0;
+static volatile int s_td_ms = 0;
+static volatile int s_td_code = -1;    /* 0到位 1总超时 2编码不动 3来回摆动 4收敛超时 5超调刹停 */
+
+static int c_turn_travel(int c1, int c2)
+{
+    int a1 = abs(c1), a2 = abs(c2);
+    return (a1 < a2) ? a1 : a2;
+}
 
 static mp_obj_t letu_enc_turn_diag(void)
 {
@@ -2174,16 +2182,17 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
     int travel = 0;
     int code = 1;
 
+    /* 主行程：按 min(两轮) 判断是否已到 target */
     for (;;) {
         c_abort_tick();
         int64_t nowUs = esp_timer_get_time();
         int c1 = (int)(c_enc_get(0) - s1);
         int c2 = (int)(c_enc_get(1) - s2);
-        travel = (abs(c1) + abs(c2)) / 2;
-        if (travel >= target) { code = 0; break; }              /* 到位：先刹停，再进收敛 */
-        if (nowUs - tStart > 6000000) { code = 1; break; }      /* 总超时 6s：绝不死转 */
+        travel = c_turn_travel(c1, c2);
+        if (travel >= target) { code = 0; break; }
+        if (nowUs - tStart > 6000000) { code = 1; break; }
         if (travel != lastTravel) { lastTravel = travel; lastMoveT = nowUs; }
-        else if (nowUs - lastMoveT > 400000) { code = 2; break; }  /* 轮子 400ms 不动：卡住/打滑 */
+        else if (nowUs - lastMoveT > 400000) { code = 2; break; }
 
         float speed;
         if (travel < acc) speed = (float)MIN + (maxSpeed - MIN) * c_smooth((float)travel / acc);
@@ -2203,22 +2212,25 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
         esp_rom_delay_us(1000);
     }
 
+    /* 到位收尾：只在“不足”时补，超调一律直接刹停 */
     if (code == 0) {
         int64_t tConv = esp_timer_get_time();
         int flips = 0, prevSign = 0;
         code = 4;
         for (;;) {
             c_abort_tick();
-            if (esp_timer_get_time() - tConv > 2000000) break;      /* 收敛 2s 封顶 */
+            if (esp_timer_get_time() - tConv > 2000000) break;
             int c1 = (int)(c_enc_get(0) - s1);
             int c2 = (int)(c_enc_get(1) - s2);
-            travel = (abs(c1) + abs(c2)) / 2;
+            travel = c_turn_travel(c1, c2);
             float err = (float)(travel - target);
-            if (fabsf(err) <= 4.0f) { code = 0; break; }             /* 差 4 counts 即算到位，不要再磨 */
+            if (err > (float)target * 0.25f) { code = 5; break; }   /* 超调过多：不再反打，直接停 */
+            if (fabsf(err) <= 4.0f) { code = 0; break; }
+            if (err > 0.0f) { code = 5; break; }                    /* 只要冲过头就停，宁可少补也不来回磨 */
             int sgn = err > 0 ? 1 : -1;
             if (prevSign != 0 && sgn != prevSign) { if (++flips >= 4) { code = 3; break; } }
             prevSign = sgn;
-            float fix = C_LIM(err * 2.0f, -20.0f, 20.0f);
+            float fix = C_LIM(-err * 2.0f, 4.0f, 20.0f);             /* 只往正方向补，速度下限 4 */
             c_run12(cw ? (int)fix : -(int)fix, cw ? -(int)fix : (int)fix);
             esp_rom_delay_us(2000);
         }
