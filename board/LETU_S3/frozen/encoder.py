@@ -6,8 +6,8 @@
 #   电机     letu.run12 或 letu.motor(1..4)
 #
 # 和原库的两处差异（都只在“原库在这台车上跑不通”的地方）：
-#   1) 原库 motorRun12 只驱动 M1/M2（两驱口径）。四轮麦轮车要让 PID 走直线/转向生效，
-#      把 SetFourWheel(1) 打开即可，默认 0 = 原库行为。
+#   1) 原库 motorRun12 只驱动 M1/M2（两驱口径）。四轮麦轮车默认四驱（_four_wheel=1），
+#      两驱车调 SetFourWheel(0) 即可，C 层闭环会同步只驱动 M1/M2。
 #   2) encoder.updateGyro() 在 Python 侧是空操作：陀螺仪已经在 core0 每 5ms 更新。
 #
 # 陀螺仪相关函数（gyroPidStraight / gyroPID_TurnAngle / IMU_StraightControl 等）
@@ -16,7 +16,7 @@ import letu, time, math, machine, follower, motorrun
 
 _PI = 3.14159265358979
 
-_four_wheel = 0
+_four_wheel = 1
 _i2c = None
 
 
@@ -125,9 +125,14 @@ def resetYaw():
 
 
 def SetFourWheel(on):
-    """0=原库行为(只驱动 M1/M2)；1=四轮同驱（麦轮车用）"""
+    """0=两驱(只驱动 M1/M2)；1=四轮同驱（麦轮车用，默认）。
+    同时通知 C 层：所有闭环（巡线/编码/陀螺仪）都按这个开关决定驱动几路。"""
     global _four_wheel
     _four_wheel = 1 if on else 0
+    try:
+        letu.four_wheel(_four_wheel)
+    except Exception:
+        pass
     return _four_wheel
 
 

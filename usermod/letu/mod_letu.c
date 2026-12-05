@@ -40,6 +40,7 @@
 static const int M_IN1[4] = {5, 7, 21, 11};
 static const int M_IN2[4] = {6, 38, 10, 12};
 static bool  s_dir[4]  = {true, true, true, true};
+static int   s_four_wheel = 1;   /* 1=麦轮四驱（默认，四路同发）；0=两驱（只有 M1/M2） */
 static int8_t s_ch[4][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
 static int s_dbg[6] = {0, 0, 0, 0, 0, 0};
 
@@ -189,6 +190,15 @@ static mp_obj_t letu_dir(mp_obj_t no_in, mp_obj_t fwd_in)
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(letu_dir_obj, letu_dir);
+
+/* 四驱/两驱切换：1=麦轮四驱（默认），0=两驱（只有 M1/M2）。
+ * encoder.SetFourWheel() 会同步调它；C 里所有闭环都按这个开关决定驱动几路。 */
+static mp_obj_t letu_four_wheel(mp_obj_t on_in)
+{
+    s_four_wheel = mp_obj_get_int(on_in) ? 1 : 0;
+    return mp_obj_new_int(s_four_wheel);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(letu_four_wheel_obj, letu_four_wheel);
 
 static mp_obj_t letu_blink(mp_obj_t pin_in, mp_obj_t cnt_in, mp_obj_t ms_in)
 {
@@ -1296,8 +1306,10 @@ static void c_run12(int l, int r)
 {
     motor_apply(1, l);
     motor_apply(2, r);
-    motor_apply(3, l);
-    motor_apply(4, r);
+    if (s_four_wheel) {
+        motor_apply(3, l);
+        motor_apply(4, r);
+    }
 }
 
 /* 闭环直出：不带死区抬升，用于陀螺仪转角/公转这类“PWM 就是控制量”的场合 */
@@ -1305,8 +1317,10 @@ static void c_run12_raw(int l, int r)
 {
     motor_apply_ex(1, l, 0);
     motor_apply_ex(2, r, 0);
-    motor_apply_ex(3, l, 0);
-    motor_apply_ex(4, r, 0);
+    if (s_four_wheel) {
+        motor_apply_ex(3, l, 0);
+        motor_apply_ex(4, r, 0);
+    }
 }
 
 static int c_on_line(int v, int yuzhi)
@@ -3389,6 +3403,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_run12),    MP_ROM_PTR(&letu_run12_obj) },
     { MP_ROM_QSTR(MP_QSTR_stop),     MP_ROM_PTR(&letu_stop_obj) },
     { MP_ROM_QSTR(MP_QSTR_dir),      MP_ROM_PTR(&letu_dir_obj) },
+    { MP_ROM_QSTR(MP_QSTR_four_wheel), MP_ROM_PTR(&letu_four_wheel_obj) },
     { MP_ROM_QSTR(MP_QSTR_abort),    MP_ROM_PTR(&letu_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_pwminfo),  MP_ROM_PTR(&letu_pwminfo_obj) },
 
