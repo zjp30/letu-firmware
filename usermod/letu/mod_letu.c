@@ -491,7 +491,8 @@ static mp_obj_t letu_adc_err(void)
 static MP_DEFINE_CONST_FUN_OBJ_0(letu_adc_err_obj, letu_adc_err);
 
 /* ================= 快照（采样任务写 / Python 读） ================= */
-#define SENSOR_PERIOD_MS  5
+#define SENSOR_PERIOD_MS  2      /* 陀螺/编码快照节拍：2ms 一拍（原 5ms，转角读数滞后太大） */
+#define LIGHT_DIV         3      /* 光电每 3 拍采一次 ≈ 6ms 一轮，不给陀螺让路 */
 #define LIGHT_N           8      /* A0..A3, B0..B3 */
 #define LIGHT_HIST        3      /* 中值窗口：3 点取中间（7 点延迟太大） */
 
@@ -952,11 +953,13 @@ static void letu_sensor_task(void *arg)
                               ? pdMS_TO_TICKS(SENSOR_PERIOD_MS) : 1;
     int64_t expect = esp_timer_get_time();
     s_mpu_last_us = expect;
+    uint32_t tickN = 0;
 
     for (;;) {
         int64_t t0 = esp_timer_get_time();
 
-        /* 8 路光电各采一次，进滑动窗 */
+        /* 8 路光电每 3 拍采一次（约 6ms），陀螺仪每拍 2ms 单独提速 */
+        if ((tickN++ % LIGHT_DIV) == 0)
         for (int g = 0; g < 2; g++) {
             for (int i = 0; i < 4; i++) {
                 int idx = g * 4 + i;
@@ -2398,7 +2401,7 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
     const float TAR_SPEED_GAIN = 0.95f, RATE_ERR_GAIN = 0.08f;
     const float MIN_TURN_RATE = 10.0f, ANGLE_THRESHOLD = 2.5f, ALPHA = 0.2f;
     const float ANG_INT_LIMIT = 60.0f;
-    const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 10000, STABLE_US = 80000;
+    const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 5000, STABLE_US = 80000;
 
     if (!s_gyro_ok) mp_raise_ValueError(MP_ERROR_TEXT("gyro not init: put InitGyro first"));
     if (fabsf(targetAngle) < 0.01f) { c_run12(0, 0); return mp_const_none; }
@@ -2504,7 +2507,7 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
     const float TAR_SPEED_GAIN = 0.95f, RATE_ERR_GAIN = 0.08f;
     const float MIN_TURN_RATE = 10.0f, ANGLE_THRESHOLD = 2.5f, ALPHA = 0.2f;
     const float ANG_INT_LIMIT = 60.0f, MAX_PWM = 100.0f;
-    const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 10000, STABLE_US = 80000;
+    const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 5000, STABLE_US = 80000;
 
     if (!s_gyro_ok) mp_raise_ValueError(MP_ERROR_TEXT("gyro not init: put InitGyro first"));
     if (fabsf(targetAngle) < 0.01f) { c_run12(0, 0); return mp_const_none; }

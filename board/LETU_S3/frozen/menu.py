@@ -37,8 +37,8 @@ HOLD_ABORT_MS = 600
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
-SENSOR_MS = 5          # C 层 core0 采样周期（letu.SENSOR_MS）：yaw 每 5ms 积分更新一次
-YAW_POLL_MS = 40       # 屏幕刷新节拍 = 8 个采样周期；内置测试「陀螺仪」与「看Yaw」共用同一节拍
+SENSOR_MS = 2          # C 层 core0 采样周期（letu.SENSOR_MS）：yaw 每 2ms 积分更新一次
+YAW_POLL_MS = 40       # 屏幕刷新节拍 = 20 个采样周期；内置测试「陀螺仪」与「看Yaw」共用同一节拍
                        # 两页都用 ticks 补偿做固定周期，实际刷新间隔不随页面绘制耗时漂移
 
 
