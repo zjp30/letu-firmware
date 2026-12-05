@@ -32,7 +32,7 @@
 #endif
 
 /* ---------------- 板级参数 ---------------- */
-#define PWM_FREQ_HZ     1000        // 与 Arduino analogWrite 默认一致
+#define PWM_FREQ_HZ     5000        // 与 Arduino-ESP32 2.0.x 的 analogWrite 默认（ledcSetup 5000,8）一致
 #define PWM_BITS        LEDC_TIMER_8_BIT
 #define PWM_MAX         255
 
