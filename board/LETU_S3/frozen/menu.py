@@ -441,10 +441,11 @@ class GridView:
 
     PER = 4
 
-    def __init__(self, items, title=None, right=None):
+    def __init__(self, items, title=None, right=None, mid=None):
         self.items = items
         self.title = title
         self.right = right
+        self.mid = mid
         self.sel = 0
 
     def draw(self, oled):
@@ -462,10 +463,15 @@ class GridView:
                 if _r:
                     rw = oled.cwidth(_r, 12)
                     oled.ctext(_r, 121 - rw, 0, 1, 12)
+            if self.mid:
+                _m = self.mid() if callable(self.mid) else self.mid
+                if _m:
+                    mw = oled.cwidth(_m, 12)
+                    oled.ctext(_m, 64 - mw // 2, 0, 1, 12)
             pgs = (n + self.PER - 1) // self.PER
             if pgs > 1:
                 s = "%d/%d" % (page + 1, pgs)
-                oled.text(s, 64 - 3 * len(s), 1, 1)
+                oled.text(s, 111, 1, 1)
             oled.hline(0, 11, 128, 1)
             top = 12
         ch = (64 - top) // 2
@@ -994,11 +1000,11 @@ def light_view(group=0):
 
 
 def cal_page(group):
-    """A/B 组校准：四宫格 —— 1 速度、2 时间、3 前后退、4 左右摆。
+    """A/B 组校准：四宫格 —— 1 前后退、2 左右摆、3 速度、4 时间。
 
-    上下键移光标；在 1/2 上单击确定进入数值编辑，编辑中上下调值，再确定＝用当前参数开跑；
-    在 3/4 上单击确定＝选这种模式立刻校准。速度 0~40 步 5（A 组默认 15、B 组默认 0），
-    时间 0~1000ms 步 100（默认 500）。长按返回。"""
+    上下键移光标；在 1/2 上单击确定＝选这种模式立刻校准；
+    在 3/4 上单击确定进入数值编辑，编辑中上下调值，再确定＝用当前参数开跑。
+    速度 0~40 步 5（A 组默认 15、B 组默认 0），时间 0~1000ms 步 100（默认 500）。长按返回。"""
     lu = _letu()
     if lu is None:
         return MsgPage(["没有 letu 模块", "固件不对"])
@@ -1010,7 +1016,7 @@ def cal_page(group):
     spd = 15 if group == 0 else 0
     tms = 500
     mode = 0                      # 0 前后退 / 1 左右摆
-    sel = 0
+    sel = 0                       # 0 前后退 / 1 左右摆 / 2 速度 / 3 时间
     edit = False
 
     def _run(md):
@@ -1045,7 +1051,7 @@ def cal_page(group):
         elif key == "up" or key == "dn":
             d = -1 if key == "up" else 1
             if edit:
-                if sel == 0:
+                if sel == 2:
                     spd += d * 5
                     if spd < 0:
                         spd = 0
@@ -1062,32 +1068,35 @@ def cal_page(group):
         elif key == "ok":
             if edit:
                 edit = False          # 只退出调整，不启动校准；校准靠选模式那两格
-            elif sel == 0 or sel == 1:
+            elif sel == 2 or sel == 3:
                 edit = True
             else:
-                mode = 0 if sel == 2 else 1
+                mode = 0 if sel == 0 else 1
                 _run(mode)
         oled.fill(0)
         _title("%s组校准" % name, "OK开始" if edit else "OK改")
         _grid2x2()
-        _param_box(2, 15, "速度", spd, sel == 0, edit and sel == 0)
-        _param_box(66, 15, "时间", tms, sel == 1, edit and sel == 1)
-        cx, cy = _cell_xy(2)
-        if sel == 2:
+        cx, cy = _cell_xy(0)
+        if sel == 0:
             oled.rect(cx, cy, 62, 24, 1)
         lw = oled.cwidth("前后退", 12)
         oled.ctext("前后退", cx + (62 - lw) // 2, cy + 6, 1, 12)
         if mode == 0:
             oled.fill_rect(cx + 2, cy + 2, 3, 3, 1)
-        cx, cy = _cell_xy(3)
-        if sel == 3:
+        cx, cy = _cell_xy(1)
+        if sel == 1:
             oled.rect(cx, cy, 62, 24, 1)
         lw = oled.cwidth("左右摆", 12)
         oled.ctext("左右摆", cx + (62 - lw) // 2, cy + 6, 1, 12)
         if mode == 1:
             oled.fill_rect(cx + 2, cy + 2, 3, 3, 1)
+        cx, cy = _cell_xy(2)
+        _param_box(cx, cy, "速度", spd, sel == 2, edit and sel == 2)
+        cx, cy = _cell_xy(3)
+        _param_box(cx, cy, "时间", tms, sel == 3, edit and sel == 3)
         oled.show()
         time.sleep_ms(50)
+
 
 def light_menu():
     """内置测试 → 光电：二级四宫格（A/B 组校准、A/B 组光值）。"""
@@ -1096,8 +1105,8 @@ def light_menu():
         return MsgPage(["没有 letu 模块", "固件不对"])
     return GridView([
         ("A组校准", icon_data, lambda: cal_page(0)),
-        ("B组校准", icon_data, lambda: cal_page(1)),
         ("A组光值", icon_light, lambda: light_view(0)),
+        ("B组校准", icon_data, lambda: cal_page(1)),
         ("B组光值", icon_light, lambda: light_view(1)),
     ], "光电测试", lambda: "BLE " + _ble_state())
 
@@ -1988,7 +1997,8 @@ def run():
             ("选择任务", icon_list, _task_choose_page),
             ("蓝牙下载", icon_ble, ble_download),
             ("蓝牙调试", icon_ble, ble_page),
-        ], "程序应用", lambda: "BLE " + _ble_state()),
+        ], "程序应用", lambda: "BLE " + _ble_state(),
+           lambda: "任务%d" % cur_task()),
         "test": GridView([
             ("编码器", icon_data, enc_test),
             ("陀螺仪", icon_info, gyro_yaw),
