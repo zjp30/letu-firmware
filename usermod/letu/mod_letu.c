@@ -2158,13 +2158,28 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
     int s1 = (int)c_enc_get(0), s2 = (int)c_enc_get(1);
     float e = 0, i = 0, d = 0, last = 0;
 
+    /* ---- 调试打印（临时）：定位“转不停” ---- */
+    int64_t dbg_t0 = esp_timer_get_time();
+    int64_t dbg_next = dbg_t0 + 200000;
+    int64_t dbg_still = dbg_t0;
+    int dbg_last_travel = -1;
+    mp_printf(&mp_plat_print,
+        "[T] start angle=%.1f target=%d KP=%.2f max=%d pcnt=%d dir=%d%d%d%d sign=%d%d%d%d s1=%d s2=%d\n",
+        (double)angle, target, (double)KP, maxSpeed, (int)s_pcnt_ok,
+        (int)s_dir[0], (int)s_dir[1], (int)s_dir[2], (int)s_dir[3],
+        s_enc_sign[0], s_enc_sign[1], s_enc_sign[2], s_enc_sign[3], s1, s2);
+
     for (;;) {
         int cur1, cur2, travel;
         c_abort_tick();
         cur1 = (int)c_enc_get(0) - s1;
         cur2 = (int)c_enc_get(1) - s2;
         travel = (abs(cur1) + abs(cur2)) / 2;
-        if (travel >= target) break;
+        if (travel >= target) {
+            mp_printf(&mp_plat_print, "[T] reach %dms t=%d/%d c1=%d c2=%d\n",
+                      (int)((esp_timer_get_time() - dbg_t0) / 1000), travel, target, cur1, cur2);
+            break;
+        }
 
         int speed = MIN;
         float x;
@@ -2188,6 +2203,23 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
         int L = cw ? speed : -speed;
         int R = cw ? -speed : speed;
         c_run12(L - (int)corr, R + (int)corr);
+
+        {   /* ---- 调试打印（临时）：每 200ms 一行 + 卡住告警 ---- */
+            int64_t now = esp_timer_get_time();
+            if (now >= dbg_next) {
+                dbg_next = now + 200000;
+                mp_printf(&mp_plat_print,
+                    "[T] %dms c1=%d c2=%d t=%d/%d e=%.1f corr=%.1f pwm=%d,%d\n",
+                    (int)((now - dbg_t0) / 1000), cur1, cur2, travel, target,
+                    (double)e, (double)corr, L - (int)corr, R + (int)corr);
+            }
+            if (travel != dbg_last_travel) { dbg_last_travel = travel; dbg_still = now; }
+            else if (now - dbg_still > 1000000) {
+                dbg_still = now;
+                mp_printf(&mp_plat_print, "[T] STUCK 1s travel=%d c1=%d c2=%d\n",
+                          travel, cur1, cur2);
+            }
+        }
         esp_rom_delay_us(1000);
     }
 
@@ -2202,6 +2234,14 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
             int travel = (abs(cur1) + abs(cur2)) / 2;
             int err = travel - target;
             int fix = (int)C_LIM((float)err * KPA, -15.0f, 15.0f);
+            {
+                int64_t nnow = esp_timer_get_time();
+                if (nnow >= dbg_next) {
+                    dbg_next = nnow + 200000;
+                    mp_printf(&mp_plat_print, "[T] fix %dms t=%d/%d err=%d fix=%d\n",
+                              (int)((nnow - dbg_t0) / 1000), travel, target, err, fix);
+                }
+            }
             if (abs(err) <= 4) {
                 if (stableT == 0) stableT = esp_timer_get_time();
                 else if (esp_timer_get_time() - stableT > 200000) break;
@@ -2216,6 +2256,9 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
         }
     }
     c_run12(0, 0);
+    mp_printf(&mp_plat_print, "[T] done %dms total=%d/%d\n",
+              (int)((esp_timer_get_time() - dbg_t0) / 1000),
+              (abs((int)c_enc_get(0) - s1) + abs((int)c_enc_get(1) - s2)) / 2, target);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_turn_angle_obj, 3, 6, letu_enc_turn_angle);
