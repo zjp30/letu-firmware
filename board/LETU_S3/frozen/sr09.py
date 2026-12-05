@@ -22,20 +22,45 @@ def _a7(addr):
     return (a >> 1) if a > 0x7F else a
 
 
+_BUS = None
+
+
+def _bus(scl=_SCL, sda=_SDA):
+    """和屏幕共用同一条 I2C(0) 总线。
+    屏幕（menu.i2c / menu.oled.i2c）已经建过总线时直接复用它——
+    自己再 I2C(0, ...) 构造一个会把屏幕那边的外设句柄弄失效，屏幕就不显示了。"""
+    global _BUS
+    if _BUS is not None:
+        return _BUS
+    try:
+        import menu
+        b = getattr(menu, "i2c", None)
+        if b is None:
+            o = getattr(menu, "oled", None)
+            b = getattr(o, "i2c", None)
+        if b is not None:
+            _BUS = b
+            return _BUS
+    except Exception:
+        pass
+    try:
+        _BUS = machine.I2C(0, scl=machine.Pin(scl),
+                           sda=machine.Pin(sda), freq=_FAST)
+    except Exception:
+        _BUS = machine.I2C(0, scl=machine.Pin(scl),
+                           sda=machine.Pin(sda), freq=_SLOW)
+    return _BUS
+
+
 class SR09:
     def __init__(self, addr=0x74, scl=_SCL, sda=_SDA):
         self.addr = _a7(addr)
         self.addr8 = self.addr << 1
         self.scl = scl
         self.sda = sda
-        try:
-            self.i2c = machine.I2C(0, scl=machine.Pin(scl),
-                                   sda=machine.Pin(sda), freq=_FAST)
-        except Exception:
-            self.i2c = machine.I2C(0, scl=machine.Pin(scl),
-                                   sda=machine.Pin(sda), freq=_SLOW)
+        self.i2c = _bus(scl, sda)
 
-    def _speed(self, freq):
+    def _speed(self, freq=400000):
         try:
             self.i2c.init(scl=machine.Pin(self.scl),
                           sda=machine.Pin(self.sda), freq=freq)
@@ -167,11 +192,13 @@ class SR09:
     # ---------------- 扫描 ----------------
     @staticmethod
     def scan():
-        """返回总线上应答的 7 位地址列表（SR09 出厂 0x74）。"""
+        """返回总线上应答的 7 位地址列表（屏幕 0x3C，SR09 出厂 0x74）。"""
         try:
-            i2c = machine.I2C(0, scl=machine.Pin(_SCL),
-                              sda=machine.Pin(_SDA), freq=_SLOW)
-            return i2c.scan()
+            b = _bus()
+            b.init(scl=machine.Pin(_SCL), sda=machine.Pin(_SDA), freq=_SLOW)
+            r = b.scan()
+            b.init(scl=machine.Pin(_SCL), sda=machine.Pin(_SDA), freq=_FAST)
+            return r
         except Exception:
             return []
 
