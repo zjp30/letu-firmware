@@ -91,10 +91,13 @@ static void pwm_write(int ch, int duty)
  * forward = baseDirections ^ (speed>0)，speed==0 时两路全 255（刹车）。 */
 static int s_dead = 20;   /* 起步速度补偿，与 Python /motor_tune.json 的 dead 一致 */
 
-static void motor_apply(int no, int speed)
+/* use_dead=1：正常运动（起步补偿，推得动低速）；use_dead=0：闭环 PWM 直出，
+ * 不做死区抬升，避免陀螺仪/差速转向在收尾段被 20% 的补偿力顶过头来回振荡。 */
+static void motor_apply_ex(int no, int speed, int use_dead)
 {
     if (no < 1 || no > 4) return;
-    if (speed != 0 && s_dead > 0) {
+    pwm_init_once();   /* C 闭环不经过 letu.motor，这里必须自己保证 LEDC 已配置 */
+    if (use_dead && speed != 0 && s_dead > 0) {
         int a = speed < 0 ? -speed : speed;
         if (a < s_dead) a = s_dead;
         speed = speed < 0 ? -a : a;
@@ -118,6 +121,11 @@ static void motor_apply(int no, int speed)
         pwm_write(s_ch[idx][0], PWM_MAX - pwm);
         pwm_write(s_ch[idx][1], PWM_MAX);
     }
+}
+
+static void motor_apply(int no, int speed)
+{
+    motor_apply_ex(no, speed, 1);
 }
 
 static mp_obj_t letu_motor(mp_obj_t no_in, mp_obj_t spd_in)
@@ -1287,6 +1295,13 @@ static void c_run12(int l, int r)
     motor_apply(2, r);
 }
 
+/* 闭环直出：不带死区抬升，用于陀螺仪转角/公转这类“PWM 就是控制量”的场合 */
+static void c_run12_raw(int l, int r)
+{
+    motor_apply_ex(1, l, 0);
+    motor_apply_ex(2, r, 0);
+}
+
 static int c_on_line(int v, int yuzhi)
 {
     return s_line_mode ? (v > yuzhi) : (v < yuzhi);
@@ -2359,8 +2374,9 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
         float targetRate = kp * angleErr + ki * integ + kd * deriv;
         targetRate = C_LIM(targetRate, -maxTurnRate, maxTurnRate);
 
-        if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE && angleErr > 0) targetRate = MIN_TURN_RATE; }
-        else { if (targetRate > -MIN_TURN_RATE && angleErr < 0) targetRate = -MIN_TURN_RATE; }
+        /* 最小转速只为克服死区：只在离目标还远时给，收尾段不给，否则会在目标附近来回冲 */
+        if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE && angleErr > 3.0f) targetRate = MIN_TURN_RATE; }
+        else { if (targetRate > -MIN_TURN_RATE && angleErr < -3.0f) targetRate = -MIN_TURN_RATE; }
         lastErr = angleErr;
 
         float rateErr = targetRate - filt;
@@ -2368,7 +2384,7 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
         int pwm = (int)pwmRaw;
         if (pwm > maxPwm) pwm = maxPwm;
         if (pwm < -maxPwm) pwm = -maxPwm;
-        c_run12(pwm, -pwm);
+        c_run12_raw(pwm, -pwm);
 
         if (fabsf(angleErr) <= ANGLE_THRESHOLD) {
             if (!lock) { lock = 1; lockT = now; integ = 0; }
@@ -2425,15 +2441,15 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
         float targetRate = kp * angleErr + ki * integ + kd * deriv;
         targetRate = C_LIM(targetRate, -maxTurnRate, maxTurnRate);
 
-        if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE && angleErr > 0) targetRate = MIN_TURN_RATE; }
-        else { if (targetRate > -MIN_TURN_RATE && angleErr < 0) targetRate = -MIN_TURN_RATE; }
+        if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE && angleErr > 3.0f) targetRate = MIN_TURN_RATE; }
+        else { if (targetRate > -MIN_TURN_RATE && angleErr < -3.0f) targetRate = -MIN_TURN_RATE; }
         lastErr = angleErr;
 
         float rateErr = targetRate - filt;
         float pwmRaw = targetRate * TAR_SPEED_GAIN + rateErr * RATE_ERR_GAIN;
         int pwm = (int)C_LIM(pwmRaw, -MAX_PWM, MAX_PWM);
-        if (side == 0) c_run12(0, -pwm);
-        else c_run12(pwm, 0);
+        if (side == 0) c_run12_raw(0, -pwm);
+        else c_run12_raw(pwm, 0);
 
         if (fabsf(angleErr) <= ANGLE_THRESHOLD) {
             if (!lock) { lock = 1; lockT = now; integ = 0; }
@@ -2760,7 +2776,7 @@ static mp_obj_t letu_two_wheel_orbit(size_t n_args, const mp_obj_t *a)
         int L, R;
         if (side > 0) { L = (int)outer; R = (int)inner; }
         else { R = -(int)outer; L = -(int)inner; }
-        c_run12((int)C_LIM((float)L, -100.0f, 100.0f), (int)C_LIM((float)R, -100.0f, 100.0f));
+        c_run12_raw((int)C_LIM((float)L, -100.0f, 100.0f), (int)C_LIM((float)R, -100.0f, 100.0f));
         esp_rom_delay_us(2000);
 
         if (absErr <= 2.0f) {
