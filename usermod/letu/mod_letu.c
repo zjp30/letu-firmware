@@ -2223,6 +2223,11 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
         esp_rom_delay_us(1000);
     }
 
+    /* 先杀住再量：主循环最后一帧是全速，brake 后实测还会滑行约 7 个计数，
+     * 不等它停就判，会被判成“已经超调”，直接进修正分支。 */
+    c_run12(0, 0);
+    esp_rom_delay_us(80000);
+
     /* 到位校验：差速微调，|err|<=4 且稳定 200ms 收工（与原版一致） */
     {
         const float KPA = 1.5f;
@@ -2248,8 +2253,12 @@ static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
                 c_run12(0, 0);
             } else {
                 stableT = 0;
-                int L = cw ? fix : -fix;
-                int R = cw ? -fix : fix;
+                /* err = travel - target 已经是“超出目标的行程”，必须反向修。
+                 * 原版 Arduino 这里写的是 L = fix，在 c_run12 这条链路上
+                 * （fwd = dir ^ (speed>0)，没有额外符号翻转）会变成正反馈：
+                 * 实测 t 从 731 一路涨到 2083 停不下来。所以这里取反。 */
+                int L = cw ? -fix : fix;
+                int R = cw ? fix : -fix;
                 c_run12(L, R);
             }
             esp_rom_delay_us(2000);
