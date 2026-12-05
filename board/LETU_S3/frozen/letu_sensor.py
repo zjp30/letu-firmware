@@ -97,10 +97,13 @@ def update():
 # 这里只做类型转换和兜底，积木生成代码永远只有一行 letu_sensor.xxx(...)。
 
 def sonar_cm(trig, echo):
+    """-1 = 没有回波/超时；-2 = 固件里没有 letu.sonar（固件太旧，要刷 20261205j 及以后）"""
     try:
         import letu
         d = letu.sonar(int(trig), int(echo))
         return -1 if d < 0 else int(d + 0.5)
+    except AttributeError:
+        return -2
     except Exception:
         return -1
 
@@ -110,6 +113,8 @@ def sonar_mm(trig, echo):
         import letu
         d = letu.sonar(int(trig), int(echo))
         return -1 if d < 0 else int(d * 10 + 0.5)
+    except AttributeError:
+        return -2
     except Exception:
         return -1
 
@@ -120,5 +125,7 @@ def sonar_cnt(trig=0, echo=0, th=20, interval=0):
     try:
         import letu
         return letu.sonar_cnt(int(trig), int(echo), float(th), int(interval))
+    except AttributeError:
+        return -2
     except Exception:
         return 0
