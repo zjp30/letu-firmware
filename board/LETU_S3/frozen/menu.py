@@ -1037,8 +1037,7 @@ def cal_page(group):
                 sel = (sel + d) % 4
         elif key == "ok":
             if edit:
-                edit = False
-                _run(mode)
+                edit = False          # 只退出调整，不启动校准；校准靠选模式那两格
             elif sel == 0 or sel == 1:
                 edit = True
             else:
@@ -1114,7 +1113,7 @@ def _mdir_apply(lu, lrev, rrev):
 
 
 def motor_menu():
-    """内置测试 → 马达：四宫格只画前两格 —— 1 左轮方向、2 运动测试。
+    """内置测试 → 马达：四宫格只画前两格 —— 1 右轮方向、2 运动测试。
 
     光标停格1 时单击确定＝本页直接改方向（不跳页），上下键切正向/反向并立刻存 flash，
     再单击确定退出改动；格2 确定＝进运动测试。上下键移光标，长按返回。"""
@@ -1129,7 +1128,7 @@ def motor_menu():
         cx, cy = _cell_xy(0)
         if sel == 0:
             oled.rect(cx, cy, 62, 24, 1)
-        s = "左轮反向" if lrev else "左轮正向"
+        s = "右轮反向" if rrev else "右轮正向"
         w = oled.cwidth(s, 12)
         x = cx + (62 - w) // 2
         if edit:
@@ -1151,8 +1150,8 @@ def motor_menu():
                 return None
         elif key == "up" or key == "dn":
             if edit:
-                lrev = 0 if lrev else 1
-                _mdir_apply(_letu(), lrev, rrev)
+                rrev = 0 if rrev else 1
+                _mdir_apply(_letu(), _mdir_load(0), rrev)
                 beep("press")
             else:
                 sel = 1 - sel
