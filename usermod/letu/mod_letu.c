@@ -1380,6 +1380,511 @@ static mp_obj_t letu_line_four_junction(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_four_junction_obj, 9, 11, letu_line_four_junction);
 
+/* ================= 第二批：follower 全部循环下沉 C =================
+ * 原则：凡是 while/for 控制循环，都搬进 C；Python 侧只留一行调用。
+ */
+static mp_obj_t letu_beep(size_t n_args, const mp_obj_t *args);
+static void letu_beep_ms(int ms, int times)
+{
+    mp_obj_t a[2] = { mp_obj_new_int(ms), mp_obj_new_int(times) };
+    letu_beep(2, a);
+}
+
+static void c_wait_ms(int ms)
+{
+    if (ms >= 20) vTaskDelay(pdMS_TO_TICKS(ms));
+    else if (ms > 0) ets_delay_us((uint32_t)ms * 1000);
+}
+
+/* I 归一化：_map(I,-1000,1000,-5,5) => I/200 */
+#define C_I_NORM(i) ((i) / 200.0f)
+
+/* ---------- 对齐 ---------- */
+static mp_obj_t letu_align_to_line(size_t n, const mp_obj_t *a)
+{
+    int goBack = mp_obj_get_int(a[0]);
+    float kp = (float)mp_obj_get_float(a[1]);
+    float kd = (float)mp_obj_get_float(a[2]);
+    int thrAlign = (int)mp_obj_get_int(a[3]);
+    float lastL = 0, lastR = 0;
+    int d = goBack ? 1 : -1;
+    int thr = 50, stableNeed = 5, stableCnt = 0;
+    int64_t t0 = esp_timer_get_time();
+    while ((esp_timer_get_time() - t0) < 1500000) {
+        int L = light_value(0, 3), R = light_value(0, 0);
+        float errL, errR;
+        if (s_line_mode == 0) { errL = (float)(L - thr); errR = (float)(R - thr); }
+        else { errL = (float)(thr - L); errR = (float)(thr - R); }
+        float ls = (errL * kp + (errL - lastL) * kd) * d;
+        float rs = (errR * kp + (errR - lastR) * kd) * d;
+        c_run12((int)C_LIM(ls, -60.0f, 60.0f), (int)C_LIM(rs, -60.0f, 60.0f));
+        lastL = errL; lastR = errR;
+        ets_delay_us(1000);
+        float aL = errL < 0 ? -errL : errL;
+        float aR = errR < 0 ? -errR : errR;
+        if (aL < (float)thrAlign && aR < (float)thrAlign) {
+            if (++stableCnt >= stableNeed) break;
+        } else stableCnt = 0;
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_align_to_line_obj, 4, 4, letu_align_to_line);
+
+static mp_obj_t letu_align_vertical_line(size_t n, const mp_obj_t *a)
+{
+    float kp = (float)mp_obj_get_float(a[0]);
+    float kd = (float)mp_obj_get_float(a[1]);
+    int thrAlign = (int)mp_obj_get_int(a[2]);
+    float lastTurn = 0;
+    int thr = 50, stableNeed = 2, minTurn = 10, stableCnt = 0;
+    int64_t t0 = esp_timer_get_time();
+    while ((esp_timer_get_time() - t0) < 1000000) {
+        int L = light_value(0, 2), R = light_value(0, 1);
+        float errL, errR;
+        if (s_line_mode == 0) { errL = (float)(L - thr); errR = (float)(R - thr); }
+        else { errL = (float)(thr - L); errR = (float)(thr - R); }
+        float turnErr = errL - errR;
+        float ts = turnErr * kp + (turnErr - lastTurn) * kd;
+        if (ts > 0 && ts < minTurn) ts = minTurn;
+        else if (ts < 0 && ts > -minTurn) ts = -minTurn;
+        ts = C_LIM(ts, -60.0f, 60.0f);
+        c_run12((int)ts, -(int)ts);
+        lastTurn = turnErr;
+        ets_delay_us(1000);
+        int aligned;
+        if (s_line_mode == 0) aligned = (errL > thrAlign) && (errR > thrAlign);
+        else aligned = (errL < thrAlign) && (errR < thrAlign);
+        if (aligned) { if (++stableCnt >= stableNeed) break; }
+        else stableCnt = 0;
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_align_vertical_line_obj, 3, 3, letu_align_vertical_line);
+
+/* ---------- 转向 ---------- */
+static mp_obj_t letu_turn_stop_at_line(size_t n, const mp_obj_t *a)
+{
+    int dir = mp_obj_get_int(a[0]);
+    int id = (int)mp_obj_get_int(a[1]);
+    int speed = (int)mp_obj_get_int(a[2]);
+    int thr = (int)mp_obj_get_int(a[3]);
+    int pass = mp_obj_get_int(a[4]);
+    int l = (dir == 1) ? -speed : speed;
+    int r = (dir == 1) ? speed : -speed;
+    int guard = 0;
+    while (c_on_line(light_value(0, id), thr) && guard < 20000) { c_run12(l, r); ets_delay_us(500); guard++; }
+    guard = 0;
+    while (!c_on_line(light_value(0, id), thr) && guard < 20000) { c_run12(l, r); ets_delay_us(500); guard++; }
+    if (pass) {
+        guard = 0;
+        while (c_on_line(light_value(0, id), thr) && guard < 20000) { c_run12(l, r); ets_delay_us(500); guard++; }
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_turn_stop_at_line_obj, 5, 5, letu_turn_stop_at_line);
+
+static mp_obj_t letu_turn_in_place(size_t n, const mp_obj_t *a)
+{
+    int left = mp_obj_get_int(a[0]);
+    int speed = (int)mp_obj_get_int(a[1]);
+    float kp = (float)mp_obj_get_float(a[2]);
+    int yuzhi = (int)mp_obj_get_int(a[3]);
+    int count = (int)mp_obj_get_int(a[4]);
+    int beep = mp_obj_get_int(a[5]);
+    float kd = 0.2f;
+    int sl = left ? -speed : speed;
+    int sr = left ? speed : -speed;
+    for (int k = 0; k < count; k++) {
+        c_run12(sl, sr);
+        c_wait_ms(100);
+        int guard = 0;
+        while (guard++ < 50000) {
+            int s3 = light_value(0, 3), s0 = light_value(0, 0);
+            int s2 = light_value(0, 2), s1 = light_value(0, 1);
+            if ((left && c_on_line(s3, yuzhi)) || ((!left) && c_on_line(s0, yuzhi))) {
+                if (left) c_run12(-15, 15); else c_run12(15, -15);
+                ets_delay_us(200);
+                continue;
+            }
+            if ((left && c_on_line(s2, yuzhi)) || ((!left) && c_on_line(s1, yuzhi))) {
+                c_run12(0, 0);
+                break;
+            }
+            ets_delay_us(200);
+        }
+        float lasterr = 0;
+        int64_t t0 = esp_timer_get_time();
+        while ((esp_timer_get_time() - t0) < 100000) {
+            int s2 = light_value(0, 2), s1 = light_value(0, 1);
+            float err = left ? (float)(s2 - s1) : (float)(s1 - s2);
+            float pwm = kp * err + kd * (err - lasterr);
+            if (left) c_run12((int)pwm, -(int)pwm);
+            else c_run12(-(int)pwm, (int)pwm);
+            lasterr = err;
+            ets_delay_us(1000);
+        }
+        c_run12(0, 0);
+    }
+    if (count > 0 && beep) letu_beep_ms(50, 1);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_turn_in_place_obj, 6, 6, letu_turn_in_place);
+
+static mp_obj_t letu_rotate_by_seeline(size_t n, const mp_obj_t *a)
+{
+    int ls = (int)mp_obj_get_int(a[0]);
+    int rs = (int)mp_obj_get_int(a[1]);
+    int id = (int)mp_obj_get_int(a[2]);
+    int yuzhi = (int)mp_obj_get_int(a[3]);
+    int delayed = (int)mp_obj_get_int(a[4]);
+    int guard = 0;
+    while (!c_on_line(light_value(0, id), yuzhi) && guard++ < 50000) {
+        c_run12(ls, rs);
+        ets_delay_us(500);
+    }
+    if (delayed > 0) {
+        c_run12(30, 30);
+        c_wait_ms(delayed);
+    }
+    c_run12(0, 0);
+    letu_beep_ms(50, 1);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_rotate_by_seeline_obj, 5, 5, letu_rotate_by_seeline);
+
+/* ---------- 单光巡线 ---------- */
+static mp_obj_t letu_line_one_yuzhi(size_t n, const mp_obj_t *a)
+{
+    int direction = mp_obj_get_int(a[0]);
+    int spdMin = (int)mp_obj_get_int(a[1]);
+    int spdMax = (int)mp_obj_get_int(a[2]);
+    float kp = (float)mp_obj_get_float(a[3]);
+    float ki = (float)mp_obj_get_float(a[4]);
+    float kd = (float)mp_obj_get_float(a[5]);
+    int id = (int)mp_obj_get_int(a[6]);
+    int yuzhi = (int)mp_obj_get_int(a[7]);
+    float error = 0, errorLast = 0, I = 0;
+    int idx = 0, lightYuzhi = 50;
+    int guard = 0;
+    while (!c_on_line(light_value(0, id), yuzhi) && guard++ < 100000) {
+        int v = light_value(0, id);
+        if (s_line_mode == 0) error = direction ? (float)(lightYuzhi - v) : (float)(v - lightYuzhi);
+        else error = direction ? (float)(v - lightYuzhi) : (float)(lightYuzhi - v);
+        I += error;
+        I = C_LIM(I, -1000.0f, 1000.0f);
+        float In = C_I_NORM(I);
+        float D = error - errorLast;
+        float DIR = kp * error + (ki * In + kd * D);
+        errorLast = error;
+        float addSpeed;
+        if (spdMax > spdMin) { if (idx < spdMax - spdMin) idx++; addSpeed = (float)(spdMin + idx); }
+        else addSpeed = (float)spdMin;
+        c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+        ets_delay_us(2000);
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_one_yuzhi_obj, 8, 8, letu_line_one_yuzhi);
+
+static mp_obj_t letu_line_one_time(size_t n, const mp_obj_t *a)
+{
+    int direction = mp_obj_get_int(a[0]);
+    int spdMin = (int)mp_obj_get_int(a[1]);
+    int spdMax = (int)mp_obj_get_int(a[2]);
+    float kp = (float)mp_obj_get_float(a[3]);
+    float ki = (float)mp_obj_get_float(a[4]);
+    float kd = (float)mp_obj_get_float(a[5]);
+    int id = (int)mp_obj_get_int(a[6]);
+    int delayed = (int)mp_obj_get_int(a[7]);
+    float error = 0, errorLast = 0, I = 0;
+    int idx = 0, lightYuzhi = 50;
+    int64_t t0 = esp_timer_get_time();
+    while ((esp_timer_get_time() - t0) < (int64_t)delayed * 1000) {
+        int v = light_value(0, id);
+        if (s_line_mode == 0) error = (float)(lightYuzhi - v);
+        else error = (float)(v - lightYuzhi);
+        if (!direction) error = -error;
+        I += error;
+        I = C_LIM(I, -1000.0f, 1000.0f);
+        float In = C_I_NORM(I);
+        float D = error - errorLast;
+        float DIR = kp * error + ki * In + kd * D;
+        errorLast = error;
+        if (spdMax > spdMin && idx < spdMax - spdMin) idx++;
+        float addSpeed = (float)(spdMin + idx);
+        c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+        ets_delay_us(2000);
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_one_time_obj, 8, 8, letu_line_one_time);
+
+/* ---------- 双光巡线 ---------- */
+static mp_obj_t letu_line_two_junction(size_t n, const mp_obj_t *a)
+{
+    int sign = (int)mp_obj_get_int(a[0]);
+    int target = (int)mp_obj_get_int(a[1]);
+    int spdMin = (int)mp_obj_get_int(a[2]);
+    int spdMax = (int)mp_obj_get_int(a[3]);
+    float kp = (float)mp_obj_get_float(a[4]);
+    float ki = (float)mp_obj_get_float(a[5]);
+    float kd = (float)mp_obj_get_float(a[6]);
+    int yuzhi = (int)mp_obj_get_int(a[7]);
+    int delayed = (int)mp_obj_get_int(a[8]);
+    float error = 0, errorLast = 0, I = 0;
+    int idx = 0, jc = 0, inJ = 0;
+    int64_t lastJ = 0;
+    float addSpeed = (float)spdMin;
+    while (jc < target) {
+        int L = light_value(0, 2), R = light_value(0, 1);
+        error = (s_line_mode == 0) ? (float)(L - R) : (float)(R - L);
+        I += error;
+        I = C_LIM(I, -1000.0f, 1000.0f);
+        float In = C_I_NORM(I);
+        float D = error - errorLast;
+        float DIR = kp * error + ki * In + kd * D;
+        errorLast = error;
+        if (spdMax > spdMin && idx < spdMax - spdMin) idx++;
+        addSpeed = (float)(spdMin + idx);
+        c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+        int hit = 0;
+        if (sign == 1) hit = c_on_line(R, yuzhi);
+        else if (sign == 4) hit = c_on_line(L, yuzhi);
+        else if (sign == 14) hit = c_on_line(R, yuzhi) && c_on_line(L, yuzhi);
+        else if (sign == 104) hit = c_on_line(R, yuzhi) || c_on_line(L, yuzhi);
+        int64_t now = esp_timer_get_time();
+        if (hit) {
+            if (!inJ && (now - lastJ) > 10000) { inJ = 1; jc++; lastJ = now; }
+        } else inJ = 0;
+        ets_delay_us(1000);
+    }
+    if (delayed > 0) { c_run12((int)addSpeed, (int)addSpeed); c_wait_ms(delayed); }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_two_junction_obj, 9, 9, letu_line_two_junction);
+
+static mp_obj_t letu_line_two_time(size_t n, const mp_obj_t *a)
+{
+    int spdMin = (int)mp_obj_get_int(a[0]);
+    int spdMax = (int)mp_obj_get_int(a[1]);
+    float kp = (float)mp_obj_get_float(a[2]);
+    float ki = (float)mp_obj_get_float(a[3]);
+    float kd = (float)mp_obj_get_float(a[4]);
+    int offThr = (int)mp_obj_get_int(a[5]);
+    int iTime = (int)mp_obj_get_int(a[6]);
+    float error = 0, errorLast = 0, I = 0;
+    int idx = 0, lastLight = 0, offCnt = 0, isOff = 0;
+    float addSpeed = (float)spdMin;
+    int thr = 50;
+    int64_t t0 = esp_timer_get_time();
+    while ((esp_timer_get_time() - t0) < (int64_t)iTime * 1000) {
+        int L = light_value(0, 2), R = light_value(0, 1);
+        if (c_on_line(L, thr)) lastLight = 1;
+        if (c_on_line(R, thr)) lastLight = 2;
+        if (!c_on_line(L, thr) && !c_on_line(R, thr)) {
+            offCnt++;
+            if (offCnt >= offThr && !isOff) isOff = 1;
+        } else {
+            offCnt = 0; isOff = 0; I = 0;
+        }
+        if (isOff) {
+            int sc = 0;
+            while (sc < 2000) {
+                L = light_value(0, 2); R = light_value(0, 1);
+                if (c_on_line(L, thr) || c_on_line(R, thr)) {
+                    isOff = 0; offCnt = 0; addSpeed = (float)spdMin; I = 0;
+                    break;
+                }
+                int sv = (int)C_LIM(addSpeed * 0.8f, 25.0f, 50.0f);
+                if (lastLight == 1) c_run12(0, sv);
+                else c_run12(sv, 0);
+                sc++;
+                ets_delay_us(2000);
+            }
+            if (sc >= 2000) { c_run12(0, 0); c_wait_ms(200); offCnt = 0; }
+        } else {
+            error = (s_line_mode == 0) ? (float)(L - R) : (float)(R - L);
+            I += error;
+            I = C_LIM(I, -5.0f, 5.0f);
+            float D = error - errorLast;
+            float DIR = kp * error + (ki * I + kd * D);
+            errorLast = error;
+            if (spdMax > spdMin && idx < spdMax - spdMin) idx++;
+            addSpeed = (float)(spdMin + idx);
+            c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+            ets_delay_us(2000);
+        }
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_two_time_obj, 7, 7, letu_line_two_time);
+
+/* ---------- 四光按时间 ---------- */
+static mp_obj_t letu_line_four_time(size_t n, const mp_obj_t *a)
+{
+    int spdMin = (int)mp_obj_get_int(a[0]);
+    int spdMax = (int)mp_obj_get_int(a[1]);
+    float kp = (float)mp_obj_get_float(a[2]);
+    float ki = (float)mp_obj_get_float(a[3]);
+    float kd = (float)mp_obj_get_float(a[4]);
+    int iTime = (int)mp_obj_get_int(a[5]);
+    float error = 0, errorLast = 0, I = 0, addSpeed = (float)spdMin;
+    int idx = 0;
+    int64_t t0 = esp_timer_get_time();
+    while ((esp_timer_get_time() - t0) < (int64_t)iTime * 1000) {
+        int s0 = light_value(0, 0), s1 = light_value(0, 1);
+        int s2 = light_value(0, 2), s3 = light_value(0, 3);
+        int touchL = c_on_line(s3, 50), touchR = c_on_line(s0, 50);
+        int isOff;
+        if (touchL || touchR) { c_run12(22, 22); c_wait_ms(100); isOff = 1; }
+        else isOff = 0;
+        if (isOff) {
+            int sc = 0;
+            while (sc < 2000 && (esp_timer_get_time() - t0) < (int64_t)iTime * 1000) {
+                int onL = c_on_line(light_value(0, 2), 50);
+                int onR = c_on_line(light_value(0, 1), 50);
+                if (onL || onR) { isOff = 0; addSpeed = (float)spdMin; I = 0; idx = 0; break; }
+                int sv = (int)C_LIM(addSpeed * 0.85f, 22.0f, 50.0f);
+                if (touchL) c_run12(0, sv); else c_run12(sv, 0);
+                sc++;
+                ets_delay_us(2000);
+            }
+        } else {
+            error = (s_line_mode == 0) ? (float)(s2 - s1) : (float)(s1 - s2);
+            I += error;
+            I = C_LIM(I, -5.0f, 5.0f);
+            float D = error - errorLast;
+            float DIR = kp * error + (ki * I + kd * D);
+            errorLast = error;
+            if (spdMax > spdMin && idx < spdMax - spdMin) idx++;
+            addSpeed = (float)(spdMin + idx);
+            c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+            ets_delay_us(2000);
+        }
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_four_time_obj, 6, 6, letu_line_four_time);
+
+/* ---------- 四光数脱线（rodeCome） ---------- */
+static mp_obj_t letu_line_four_rodecome(size_t n, const mp_obj_t *a)
+{
+    int sign = (int)mp_obj_get_int(a[0]);
+    int target = (int)mp_obj_get_int(a[1]);
+    int spdMin = (int)mp_obj_get_int(a[2]);
+    int spdMax = (int)mp_obj_get_int(a[3]);
+    float kp = (float)mp_obj_get_float(a[4]);
+    float ki = (float)mp_obj_get_float(a[5]);
+    float kd = (float)mp_obj_get_float(a[6]);
+    int yuzhi = (int)mp_obj_get_int(a[7]);
+    float distance = (float)mp_obj_get_float(a[8]);
+    float wheelD = (n > 9) ? (float)mp_obj_get_float(a[9]) : 5.6f;
+    float encPR = (n > 10) ? (float)mp_obj_get_float(a[10]) : 1040.0f;
+
+    float error = 0, errorLast = 0, I = 0, addSpeed = (float)spdMin;
+    int idx = 0, offCnt = 0, isOff = 0, wasOff = 0;
+    int64_t lastCount = 0;
+    while (offCnt < target) {
+        int s0 = light_value(0, 0), s1 = light_value(0, 1);
+        int s2 = light_value(0, 2), s3 = light_value(0, 3);
+        int touchL = c_on_line(s3, yuzhi), touchR = c_on_line(s0, yuzhi);
+        wasOff = isOff;
+        if (touchL || touchR) {
+            if (!wasOff) { c_run12(22, 22); c_wait_ms(50); }
+            isOff = 1;
+        } else isOff = 0;
+        if (isOff && !wasOff) {
+            int cond = 0;
+            if (sign == 1) cond = touchR && !touchL;
+            else if (sign == 4) cond = touchL && !touchR;
+            else if (sign == 14) cond = touchL && touchR;
+            else if (sign == 104) cond = touchL || touchR;
+            int64_t now = esp_timer_get_time();
+            if (cond && (now - lastCount) > 300000) {
+                offCnt++;
+                lastCount = now;
+                if (offCnt >= target) { c_run12(0, 0); break; }
+            }
+        }
+        if (isOff) {
+            int sc = 0;
+            while (sc < 2000) {
+                int onL = c_on_line(light_value(0, 2), yuzhi);
+                int onR = c_on_line(light_value(0, 1), yuzhi);
+                if (onL || onR) { isOff = 0; addSpeed = (float)spdMin; I = 0; idx = 0; break; }
+                int sv = (int)C_LIM(addSpeed, (float)spdMin, 50.0f);
+                if (touchL) c_run12(0, sv); else c_run12(sv, 0);
+                sc++;
+                ets_delay_us(1000);
+            }
+        } else {
+            error = (s_line_mode == 0) ? (float)(s2 - s1) : (float)(s1 - s2);
+            I += error;
+            I = C_LIM(I, -5.0f, 5.0f);
+            float D = error - errorLast;
+            float DIR = kp * error + ki * I + kd * D;
+            errorLast = error;
+            if (spdMax > spdMin && idx < spdMax - spdMin) idx++;
+            addSpeed = (float)(spdMin + idx);
+            c_run12((int)(addSpeed + DIR), (int)(addSpeed - DIR));
+            ets_delay_us(2000);
+        }
+    }
+    if (distance > 0) {
+        c_drive_straight(1, spdMin, spdMin, 0.5f, 0.006f, 0.01f, distance, wheelD, encPR);
+        c_run12(0, 0);
+        letu_beep_ms(50, 1);
+    }
+    c_run12(0, 0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_line_four_rodecome_obj, 9, 11, letu_line_four_rodecome);
+
+/* ---------- 编码直线 / 刹车 ---------- */
+static mp_obj_t letu_drive_straight(size_t n, const mp_obj_t *a)
+{
+    int forward = mp_obj_get_int(a[0]);
+    int spdMin = (int)mp_obj_get_int(a[1]);
+    int spdMax = (int)mp_obj_get_int(a[2]);
+    float kp = (float)mp_obj_get_float(a[3]);
+    float ki = (float)mp_obj_get_float(a[4]);
+    float kd = (float)mp_obj_get_float(a[5]);
+    float distance = (float)mp_obj_get_float(a[6]);
+    float wheelD = (n > 7) ? (float)mp_obj_get_float(a[7]) : 5.6f;
+    float encPR = (n > 8) ? (float)mp_obj_get_float(a[8]) : 1040.0f;
+    int done = c_drive_straight(forward, spdMin, spdMax, kp, ki, kd, distance, wheelD, encPR);
+    return mp_obj_new_int(done);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_drive_straight_obj, 7, 9, letu_drive_straight);
+
+static mp_obj_t letu_encoder_brake(size_t n, const mp_obj_t *a)
+{
+    int finalSpeed = (int)mp_obj_get_int(a[0]);
+    int backStep = (n > 1) ? (int)mp_obj_get_int(a[1]) : 1;
+    int timeoutMs = (n > 2) ? (int)mp_obj_get_int(a[2]) : 20;
+    int brakeSpeed = (int)C_LIM(-finalSpeed * 0.8f, -50.0f, 0.0f);
+    int64_t target = c_enc_get(0) - backStep;
+    int64_t t0 = esp_timer_get_time();
+    int64_t d;
+    while (((d = c_enc_get(0) - target) > 1 || d < -1) &&
+           (esp_timer_get_time() - t0) < (int64_t)timeoutMs * 1000) {
+        c_run12(brakeSpeed, brakeSpeed);
+        ets_delay_us(1000);
+    }
+    c_run12(0, 0);
+    c_wait_ms(10);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_encoder_brake_obj, 1, 3, letu_encoder_brake);
+
 /* letu.tick_hz() -> FreeRTOS tick 频率（100 表示 pdMS_TO_TICKS(5)==0，采样任务会空转） */
 static mp_obj_t letu_tick_hz(void)
 {
@@ -1944,6 +2449,19 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_light_calib),   MP_ROM_PTR(&letu_light_calib_obj) },
     { MP_ROM_QSTR(MP_QSTR_line_mode),     MP_ROM_PTR(&letu_line_mode_obj) },
     { MP_ROM_QSTR(MP_QSTR_line_four_junction), MP_ROM_PTR(&letu_line_four_junction_obj) },
+    { MP_ROM_QSTR(MP_QSTR_align_to_line),     MP_ROM_PTR(&letu_align_to_line_obj) },
+    { MP_ROM_QSTR(MP_QSTR_align_vertical_line), MP_ROM_PTR(&letu_align_vertical_line_obj) },
+    { MP_ROM_QSTR(MP_QSTR_turn_stop_at_line), MP_ROM_PTR(&letu_turn_stop_at_line_obj) },
+    { MP_ROM_QSTR(MP_QSTR_turn_in_place),     MP_ROM_PTR(&letu_turn_in_place_obj) },
+    { MP_ROM_QSTR(MP_QSTR_rotate_by_seeline), MP_ROM_PTR(&letu_rotate_by_seeline_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_one_yuzhi),    MP_ROM_PTR(&letu_line_one_yuzhi_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_one_time),     MP_ROM_PTR(&letu_line_one_time_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_two_junction), MP_ROM_PTR(&letu_line_two_junction_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_two_time),     MP_ROM_PTR(&letu_line_two_time_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_four_time),    MP_ROM_PTR(&letu_line_four_time_obj) },
+    { MP_ROM_QSTR(MP_QSTR_line_four_rodecome), MP_ROM_PTR(&letu_line_four_rodecome_obj) },
+    { MP_ROM_QSTR(MP_QSTR_drive_straight),    MP_ROM_PTR(&letu_drive_straight_obj) },
+    { MP_ROM_QSTR(MP_QSTR_encoder_brake),     MP_ROM_PTR(&letu_encoder_brake_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_gyro_init),    MP_ROM_PTR(&letu_gyro_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_gyro_info),    MP_ROM_PTR(&letu_gyro_info_obj) },
