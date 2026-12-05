@@ -455,6 +455,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(letu_adc_err_obj, letu_adc_err);
 /* ================= 快照（采样任务写 / Python 读） ================= */
 #define SENSOR_PERIOD_MS  5
 #define LIGHT_N           8      /* A0..A3, B0..B3 */
+#define LIGHT_HIST        7      /* 中值滤波窗口：7 点取中间那个 */
 
 typedef struct {
     int64_t enc[4];
@@ -471,10 +472,11 @@ static letu_snap_t s_snap;
 static portMUX_TYPE s_snap_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static volatile int64_t s_enc_acc[4] = {0, 0, 0, 0};
-static int16_t s_l_hist[LIGHT_N][5];
+static int16_t s_l_hist[LIGHT_N][LIGHT_HIST];
 static uint8_t s_l_pos[LIGHT_N];
 static bool s_l_filled[LIGHT_N];
 
+static volatile int s_light_filter = 1;   /* 1=中值滤波 0=无滤波，由 letu.light_filter() 改 */
 static bool     s_task_started = false;
 static volatile uint32_t s_loops = 0;
 static volatile int32_t  s_jitter_max_us = 0;
@@ -868,12 +870,12 @@ static MP_DEFINE_CONST_FUN_OBJ_0(letu_gyro_bias_update_obj, letu_gyro_bias_updat
 /* ================= core0 采样任务 ================= */
 static int16_t light_median(int idx)
 {
-    int16_t t[5];
-    for (int i = 0; i < 5; i++) t[i] = s_l_hist[idx][i];
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4 - i; j++)
+    int16_t t[LIGHT_HIST];
+    for (int i = 0; i < LIGHT_HIST; i++) t[i] = s_l_hist[idx][i];
+    for (int i = 0; i < LIGHT_HIST - 1; i++)
+        for (int j = 0; j < LIGHT_HIST - 1 - i; j++)
             if (t[j] > t[j + 1]) { int16_t x = t[j]; t[j] = t[j + 1]; t[j + 1] = x; }
-    return t[2];
+    return t[LIGHT_HIST / 2];
 }
 
 static void sensor_task_publish(void)
@@ -897,7 +899,10 @@ static void sensor_task_publish(void)
         }
         s_snap.enc[i] = s_enc_acc[i] * s_enc_sign[i];
     }
-    for (int i = 0; i < LIGHT_N; i++) s_snap.light[i] = light_median(i);
+    for (int i = 0; i < LIGHT_N; i++) {
+        /* s_light_filter: 1=7 点中值滤波（默认），0=本拍瞬时值直通 */
+        s_snap.light[i] = s_light_filter ? light_median(i) : s_snap.light_raw[i];
+    }
     portEXIT_CRITICAL(&s_snap_mux);
 }
 
@@ -921,11 +926,11 @@ static void letu_sensor_task(void *arg)
                 if (v < 0) continue;
                 if (v > 4095) v = 4095;
                 if (!s_l_filled[idx]) {
-                    for (int k = 0; k < 5; k++) s_l_hist[idx][k] = (int16_t)v;
+                    for (int k = 0; k < LIGHT_HIST; k++) s_l_hist[idx][k] = (int16_t)v;
                     s_l_filled[idx] = true;
                     s_l_pos[idx] = 0;
                 } else {
-                    s_l_pos[idx] = (uint8_t)((s_l_pos[idx] + 1) % 5);
+                    s_l_pos[idx] = (uint8_t)((s_l_pos[idx] + 1) % LIGHT_HIST);
                     s_l_hist[idx][s_l_pos[idx]] = (int16_t)v;
                 }
                 s_snap.light_raw[idx] = (int16_t)v;
@@ -1120,6 +1125,23 @@ static mp_obj_t letu_light_raw(size_t n_args, const mp_obj_t *args)
     return mp_obj_new_int(v);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light_raw_obj, 1, 2, letu_light_raw);
+
+/* letu.light_filter([mode]) -> 当前模式
+ *   mode = 1：7 点中值滤波（默认，抗噪，延迟约 5+15ms）
+ *   mode = 0：本拍瞬时值，无滤波（延迟 0~5ms，抖）
+ * 不传参数只查询。切换时清空滑动窗，避免新旧数据混着算中值。 */
+static mp_obj_t letu_light_filter(size_t n_args, const mp_obj_t *args)
+{
+    if (n_args > 0) {
+        int m = mp_obj_get_int(args[0]) ? 1 : 0;
+        if (m != s_light_filter) {
+            s_light_filter = m;
+            for (int i = 0; i < LIGHT_N; i++) s_l_filled[i] = false;
+        }
+    }
+    return mp_obj_new_int(s_light_filter);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_light_filter_obj, 0, 1, letu_light_filter);
 
 /* letu.tick_hz() -> FreeRTOS tick 频率（100 表示 pdMS_TO_TICKS(5)==0，采样任务会空转） */
 static mp_obj_t letu_tick_hz(void)
@@ -1681,6 +1703,7 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_light),       MP_ROM_PTR(&letu_light_obj) },
     { MP_ROM_QSTR(MP_QSTR_light4),      MP_ROM_PTR(&letu_light4_obj) },
     { MP_ROM_QSTR(MP_QSTR_light_raw),    MP_ROM_PTR(&letu_light_raw_obj) },
+    { MP_ROM_QSTR(MP_QSTR_light_filter), MP_ROM_PTR(&letu_light_filter_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_gyro_init),    MP_ROM_PTR(&letu_gyro_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_gyro_info),    MP_ROM_PTR(&letu_gyro_info_obj) },

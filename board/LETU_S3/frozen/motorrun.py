@@ -196,6 +196,24 @@ def GetLightValFast_B(bId):
     return _value_raw(1, bId)
 
 
+# ---------------- 光电滤波模式 ----------------
+# 1 = 7 点中值滤波（默认，抗噪，延迟约 20ms）
+# 0 = 本拍瞬时值（低延迟 0~5ms，抖动大）
+# 切换后 A/B 两组一起生效，所有读光值的积木、巡线、标定都跟着变，不用改调用处。
+def SetLightFilter(mode):
+    try:
+        return letu.light_filter(1 if int(mode) else 0)
+    except Exception:
+        return -1
+
+
+def GetLightFilter():
+    try:
+        return letu.light_filter()
+    except Exception:
+        return -1
+
+
 def GetLightVal_B(bId):
     return _value(1, bId)
 
