@@ -1,5 +1,7 @@
 # SR09 I2C 超声波测距（YFROBOT）
-# 协议：7 位地址默认 0x74（手册写 8 位 0xE8），寄存器 0x02
+# 地址：手册给的是 8 位写法 0xE8（默认），MicroPython 的 I2C 要 7 位，
+#       等于 0xE8 >> 1 = 0x74。本库两个写法都收，> 0x7F 自动折算。
+# 寄存器 0x02
 #   0xB4 测距 -> mm，带温度补偿，1~500cm，最大耗时约 87ms
 #   0xB2 测距 -> us，1~500cm，最大耗时约 32ms
 #   0xCC 温度 -> 16 位，高 5 位符号位，其余 * 0.0625℃
@@ -14,9 +16,16 @@ _SLOW = 100000
 _FAST = 400000
 
 
+def _a7(addr):
+    """统一折算成 7 位地址：0xE8 -> 0x74，0xD0 -> 0x68。"""
+    a = int(addr)
+    return (a >> 1) if a > 0x7F else a
+
+
 class SR09:
     def __init__(self, addr=0x74, scl=_SCL, sda=_SDA):
-        self.addr = addr
+        self.addr = _a7(addr)
+        self.addr8 = self.addr << 1
         self.scl = scl
         self.sda = sda
         try:
@@ -131,14 +140,17 @@ class SR09:
         return 0 if ok else -1
 
     def set_addr(self, new_addr):
-        """把模块地址从当前改成 new_addr（7 位，如 0x68；8 位是 0xD0）。
+        """把模块地址从当前改成 new_addr（手册写法 8 位，如 0xD0；给 7 位会自动 <<1）。
         序列：0x9A -> 0x92 -> 0x9E -> 新地址，每个间隔 1ms，最后一个等 100ms。"""
+        v = int(new_addr)
+        if v <= 0x7F:
+            v = v << 1                       # 7 位写法折算成手册的 8 位
         self._speed(_SLOW)
         try:
             for c in (0x9A, 0x92, 0x9E):
                 self._cmd(c)
                 time.sleep_ms(2)
-            self._cmd(int(new_addr) & 0xFF)
+            self._cmd(v & 0xFF)
             time.sleep_ms(120)
             ok = True
         except Exception:
@@ -168,57 +180,58 @@ class SR09:
 _OBJ = {}
 
 
-def _get(addr=0x74):
-    m = _OBJ.get(addr)
+def _get(addr=0xE8):
+    a = _a7(addr)
+    m = _OBJ.get(a)
     if m is None:
-        m = SR09(addr)
-        _OBJ[addr] = m
+        m = SR09(a)
+        _OBJ[a] = m
     return m
 
 
-def dist_cm(addr=0x74):
+def dist_cm(addr=0xE8):
     try:
         return _get(addr).dist_cm()
     except Exception:
         return -1
 
 
-def dist_mm(addr=0x74):
+def dist_mm(addr=0xE8):
     try:
         return _get(addr).dist_mm()
     except Exception:
         return -1
 
 
-def temp(addr=0x74, bits=12):
+def temp(addr=0xE8, bits=12):
     try:
         return _get(addr).temp(bits)
     except Exception:
         return -1.0
 
 
-def denoise(addr=0x74, code=0x70):
+def denoise(addr=0xE8, code=0x70):
     try:
         return _get(addr).denoise(code)
     except Exception:
         return -1
 
 
-def led(addr=0x74, on=True):
+def led(addr=0xE8, on=True):
     try:
         return _get(addr).led(bool(on))
     except Exception:
         return -1
 
 
-def sleep_mode(addr=0x74, one_second=False):
+def sleep_mode(addr=0xE8, one_second=False):
     try:
         return _get(addr).sleep_mode(bool(one_second))
     except Exception:
         return -1
 
 
-def set_addr(old=0x74, new=0x68):
+def set_addr(old=0xE8, new=0xD0):
     try:
         return _get(old).set_addr(new)
     except Exception:
