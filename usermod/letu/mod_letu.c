@@ -14,6 +14,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -504,6 +505,32 @@ static float s_gbias[3] = {0.0f, 0.0f, 0.0f};
 static float s_yaw_raw = 0.0f;     /* 未 invert 的积分角 */
 static int64_t s_mpu_last_us = 0;
 static bool  s_auto_bias = true;
+static uint32_t s_yaw_save_ms = 0;
+
+/* yaw 值落 flash：断电重启后接着用，屏幕和米思齐程序读到的是同一个数 */
+static void yaw_save_file(float v)
+{
+    FILE *f = fopen("/yaw.txt", "w");
+    if (f == NULL) return;
+    char buf[24];
+    int n = snprintf(buf, sizeof(buf), "%.2f", (double)v);
+    if (n > 0) fwrite(buf, 1, (size_t)n, f);
+    fclose(f);
+}
+
+static void yaw_load_file(void)
+{
+    FILE *f = fopen("/yaw.txt", "r");
+    if (f == NULL) return;
+    char buf[24];
+    int n = (int)fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n <= 0) return;
+    buf[n] = 0;
+    float v = (float)atof(buf);
+    s_yaw_raw = s_gz_inv ? v : -v;      /* s_yaw_raw 是未 invert 的积分角 */
+    s_snap.yaw = v;
+}
 static int32_t s_still_ms = 0;
 
 static bool mpu_write_reg(uint8_t reg, uint8_t val)
@@ -626,6 +653,15 @@ static void mpu_step(int64_t now_us)
     s_snap.ax = ax; s_snap.ay = ay; s_snap.az = az;
     s_snap.temp = tp;
     s_snap.gyro_ok = 1;
+
+    /* 每 5 秒把 yaw 落一次 flash（写得很小，littlefs 有磨损均衡） */
+    {
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        if ((uint32_t)(now_ms - s_yaw_save_ms) > 5000u) {
+            s_yaw_save_ms = now_ms;
+            yaw_save_file(s_snap.yaw);
+        }
+    }
 }
 
 /* letu.gyro_init([invert=True, dlpf=0]) -> 0 成功 / -1 whoami 不对 / -2 i2c 不通
@@ -708,6 +744,7 @@ static mp_obj_t letu_yaw_reset(size_t n_args, const mp_obj_t *args)
     portENTER_CRITICAL(&s_snap_mux);
     s_snap.yaw = v;
     portEXIT_CRITICAL(&s_snap_mux);
+    yaw_save_file(v);              /* 归零马上落 flash，断电也不会回到旧角度 */
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_yaw_reset_obj, 0, 1, letu_yaw_reset);
@@ -765,6 +802,12 @@ static MP_DEFINE_CONST_FUN_OBJ_0(letu_temp_obj, letu_temp);
 static mp_obj_t letu_gyro_invert(mp_obj_t b)
 {
     s_gz_inv = mp_obj_is_true(b);
+    /* 方向也落 flash（1 = 倒置），屏幕和米思齐下次都读这一份 */
+    FILE *f = fopen("/gyro_flip.txt", "w");
+    if (f != NULL) {
+        fputc(s_gz_inv ? '0' : '1', f);
+        fclose(f);
+    }
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(letu_gyro_invert_obj, letu_gyro_invert);
@@ -924,7 +967,8 @@ static void sensor_task_start(void)
 {
     if (s_task_started) return;
     s_task_started = true;
-    gyro_dir_from_file();
+    gyro_dir_from_file();      /* 先定 Z 轴方向（倒置参数也在 flash 里） */
+    yaw_load_file();           /* 再把上次存的 yaw 恢复回来 */
     adc_init_once();
     xTaskCreatePinnedToCore(letu_sensor_task, "letu_sen", 4096, NULL, 10, NULL, 0);
 }
