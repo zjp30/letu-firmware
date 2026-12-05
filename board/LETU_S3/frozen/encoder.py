@@ -220,6 +220,15 @@ class LetuEncoder:
         self._us_lastCount = 0
         self._us_lastSeen = 0
 
+        # 关键：M2/M4 电机是反向装的，编码计数也必须跟着翻，否则前进时
+        # 2、4 号编码器读数是负的，同步误差 c1-c2 直接爆掉，表现就是直线
+        # 只有一个轮子转（原地转用 c1+c2，两轮反向转时正好能对上，所以看着正常）。
+        try:
+            for _i in range(4):
+                letu.enc_sign(_i + 1, self._sign[_i])
+        except Exception:
+            pass
+
     # ==================== 编码器 ====================
     def initEncoders(self):
         # C 层在第一次 letu.enc() 时已经把 PCNT 装好，这里只做清零
