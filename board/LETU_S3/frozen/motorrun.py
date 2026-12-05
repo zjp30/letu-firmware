@@ -271,19 +271,31 @@ def _scan(group, mode, speed, timeMs):
 
     积木下拉给过来的是字符串 "0"/"1"，这里必须先转 int，
     否则 `mode == 0` 永远不成立，两个选项都走"左右摆"。
+
+    四路都要下发：这台车 M1/M3 是一侧、M2/M4 是另一侧，
+    只给 run12 的 M1/M2 通电、后两轮被刹车，车会走形（看着像动作反了）。
+    dir 位已经在 setAllMotorDirections 里补过镜像，所以同号＝四轮同向直行。
     """
     try:
         mode = int(mode)
     except Exception:
         mode = 0
+
+    def _drive(l, r):
+        letu.motor(1, l)
+        letu.motor(2, r)
+        letu.motor(3, l)
+        letu.motor(4, r)
+
     lo = [4095] * 4
     hi = [0] * 4
     stages = [(1, timeMs), (-1, timeMs)] if mode == 0 else [(1, timeMs), (-1, timeMs * 2), (1, timeMs)]
     for d, ms in stages:
+        s = speed * d
         if mode == 0:
-            letu.run12(speed * d, speed * d)
+            _drive(s, -s)         # 前后退：M1/M3 正 + M2/M4 负（实测这是前进）
         else:
-            letu.run12(speed * d, -speed * d)
+            _drive(s, s)          # 左右摆：四路同号（实测这是原地自转）
         t0 = time.ticks_ms()
         while time.ticks_diff(time.ticks_ms(), t0) < ms:
             for i in range(4):
@@ -294,7 +306,7 @@ def _scan(group, mode, speed, timeMs):
                     lo[i] = v
                 if v > hi[i]:
                     hi[i] = v
-        letu.run12(0, 0)
+        _drive(0, 0)
         time.sleep_ms(100)
     return lo, hi
 

@@ -2000,9 +2000,9 @@ def run():
         ], "程序应用", lambda: "BLE " + _ble_state(),
            lambda: str(cur_task())),
         "test": GridView([
-            ("编码器", icon_data, enc_test),
-            ("陀螺仪", icon_info, gyro_yaw),
             ("光电", icon_light, light_menu),
+            ("陀螺仪", icon_info, gyro_yaw),
+            ("编码器", icon_data, enc_test),
             ("马达", icon_play, motor_menu),
         ], "内置测试", lambda: "BLE " + _ble_state()),
         "data": GridView([

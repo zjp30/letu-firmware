@@ -2341,19 +2341,22 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
     int maxPwm = (n_args > 5) ? (int)mp_obj_get_int(a[5]) : 100;
 
     const float TAR_SPEED_GAIN = 0.95f, RATE_ERR_GAIN = 0.08f;
-    const float MIN_TURN_RATE = 10.0f, ANGLE_THRESHOLD = 1.5f, ALPHA = 0.2f;
+    const float MIN_TURN_RATE = 10.0f, ANGLE_THRESHOLD = 2.5f, ALPHA = 0.2f;
     const float ANG_INT_LIMIT = 60.0f;
-    const int64_t MAX_RUN_TIME = 8000000, UPDATE_US = 20000, STABLE_US = 50000;
+    const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 10000, STABLE_US = 80000;
 
     if (fabsf(targetAngle) < 0.01f) { c_run12(0, 0); return mp_const_none; }
     if (maxTurnRate < 0) maxTurnRate = -maxTurnRate;
 
     float startAngle = c_yaw();
-    float lastErr = 0, integ = 0, filt = 0;
+    float lastErr = 0, integ = 0, filt = c_gz();
     int64_t lastCtrl = esp_timer_get_time();
     int64_t t0 = lastCtrl;
     int lock = 0;
     int64_t lockT = 0;
+    /* 看门狗：一直在给电但 yaw 半点不动，说明采样停了，不能再傻转到底 */
+    float yawRef = startAngle;
+    int64_t yawRefT = t0;
 
     while (1) {
         c_abort_tick();
@@ -2365,18 +2368,38 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
 
         float raw = c_gz();
         filt = ALPHA * raw + (1.0f - ALPHA) * filt;
-        float currAngle = c_yaw() - startAngle;
+        float yawNow = c_yaw();
+        float currAngle = yawNow - startAngle;
         float angleErr = targetAngle - currAngle;
+        float absErr = fabsf(angleErr);
+
+        if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; }
+        else if (now - yawRefT > 400000) break;
+
+        /* 收尾限速：离目标越近，给的目标角速度越低，避免冲过头再反向来回摆 */
+        float rateLimit = maxTurnRate;
+        if (absErr < 30.0f) {
+            float rl = absErr * 4.0f;
+            if (rl < 8.0f) rl = 8.0f;
+            if (rl < rateLimit) rateLimit = rl;
+        }
+        if (absErr < 8.0f) {
+            float rl2 = absErr * 2.5f;
+            if (rl2 < 5.0f) rl2 = 5.0f;
+            if (rl2 < rateLimit) rateLimit = rl2;
+        }
 
         integ += angleErr * dt;
         integ = C_LIM(integ, -ANG_INT_LIMIT, ANG_INT_LIMIT);
         float deriv = (angleErr - lastErr) / dt;
         float targetRate = kp * angleErr + ki * integ + kd * deriv;
-        targetRate = C_LIM(targetRate, -maxTurnRate, maxTurnRate);
+        targetRate = C_LIM(targetRate, -rateLimit, rateLimit);
 
-        /* 最小转速只为克服死区：只在离目标还远时给，收尾段不给，否则会在目标附近来回冲 */
-        if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE && angleErr > 3.0f) targetRate = MIN_TURN_RATE; }
-        else { if (targetRate > -MIN_TURN_RATE && angleErr < -3.0f) targetRate = -MIN_TURN_RATE; }
+        /* 最小转速只为克服死区：离目标还远才给 */
+        if (absErr > 12.0f) {
+            if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE) targetRate = MIN_TURN_RATE; }
+            else { if (targetRate > -MIN_TURN_RATE) targetRate = -MIN_TURN_RATE; }
+        }
         lastErr = angleErr;
 
         float rateErr = targetRate - filt;
@@ -2408,19 +2431,21 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
     int side = (int)mp_obj_get_int(a[5]);
 
     const float TAR_SPEED_GAIN = 0.95f, RATE_ERR_GAIN = 0.08f;
-    const float MIN_TURN_RATE = 10.0f, ANGLE_THRESHOLD = 1.5f, ALPHA = 0.2f;
+    const float MIN_TURN_RATE = 10.0f, ANGLE_THRESHOLD = 2.5f, ALPHA = 0.2f;
     const float ANG_INT_LIMIT = 60.0f, MAX_PWM = 100.0f;
-    const int64_t MAX_RUN_TIME = 8000000, UPDATE_US = 20000, STABLE_US = 50000;
+    const int64_t MAX_RUN_TIME = 5000000, UPDATE_US = 10000, STABLE_US = 80000;
 
     if (fabsf(targetAngle) < 0.01f) { c_run12(0, 0); return mp_const_none; }
     if (maxTurnRate < 0) maxTurnRate = -maxTurnRate;
 
     float startAngle = c_yaw();
-    float lastErr = 0, integ = 0, filt = 0;
+    float lastErr = 0, integ = 0, filt = c_gz();
     int64_t lastCtrl = esp_timer_get_time();
     int64_t t0 = lastCtrl;
     int lock = 0;
     int64_t lockT = 0;
+    float yawRef = startAngle;
+    int64_t yawRefT = t0;
 
     while (1) {
         c_abort_tick();
@@ -2432,17 +2457,36 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
 
         float raw = c_gz();
         filt = ALPHA * raw + (1.0f - ALPHA) * filt;
-        float currAngle = c_yaw() - startAngle;
+        float yawNow = c_yaw();
+        float currAngle = yawNow - startAngle;
         float angleErr = targetAngle - currAngle;
+        float absErr = fabsf(angleErr);
+
+        if (fabsf(yawNow - yawRef) > 0.3f) { yawRef = yawNow; yawRefT = now; }
+        else if (now - yawRefT > 400000) break;
+
+        float rateLimit = maxTurnRate;
+        if (absErr < 30.0f) {
+            float rl = absErr * 4.0f;
+            if (rl < 8.0f) rl = 8.0f;
+            if (rl < rateLimit) rateLimit = rl;
+        }
+        if (absErr < 8.0f) {
+            float rl2 = absErr * 2.5f;
+            if (rl2 < 5.0f) rl2 = 5.0f;
+            if (rl2 < rateLimit) rateLimit = rl2;
+        }
 
         integ += angleErr * dt;
         integ = C_LIM(integ, -ANG_INT_LIMIT, ANG_INT_LIMIT);
         float deriv = (angleErr - lastErr) / dt;
         float targetRate = kp * angleErr + ki * integ + kd * deriv;
-        targetRate = C_LIM(targetRate, -maxTurnRate, maxTurnRate);
+        targetRate = C_LIM(targetRate, -rateLimit, rateLimit);
 
-        if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE && angleErr > 3.0f) targetRate = MIN_TURN_RATE; }
-        else { if (targetRate > -MIN_TURN_RATE && angleErr < -3.0f) targetRate = -MIN_TURN_RATE; }
+        if (absErr > 12.0f) {
+            if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE) targetRate = MIN_TURN_RATE; }
+            else { if (targetRate > -MIN_TURN_RATE) targetRate = -MIN_TURN_RATE; }
+        }
         lastErr = angleErr;
 
         float rateErr = targetRate - filt;
