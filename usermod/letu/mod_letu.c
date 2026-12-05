@@ -1339,6 +1339,19 @@ static int64_t c_enc_get(int i)
     portEXIT_CRITICAL(&s_snap_mux);
     return v;
 }
+/* 闭环用原始计数（不乘 s_enc_sign），与 Arduino 原版 getenc_count() 完全一致：
+ * 自转时两轮一正一负，原始值相加才会互相抵消，同步 PID 的 corr≈0；
+ * 乘了方向符号后两轮同号，e=c1+c2 变成 2×行程，corr 一直顶着差速，
+ * 两轮越转越不同步，转角就永远判不到位。屏幕/Python 的 letu.enc 仍走带符号的 c_enc_get。 */
+static int64_t c_enc_raw(int i)
+{
+    enc_init_once();
+    int64_t v;
+    portENTER_CRITICAL(&s_snap_mux);
+    v = s_enc_acc[i];
+    portEXIT_CRITICAL(&s_snap_mux);
+    return v;
+}
 
 /* 编码直线：与 LetuEncoder.driveStraight 同算法（余弦加减速 + 轮速同步 + 差速限幅）
  * 返回走完的编码数 */
@@ -1359,8 +1372,8 @@ static int c_drive_straight(int forward, int minSpeed, int maxSpeed,
     const float KP_START = 0.5f, KP_RUN = 1.0f, KP_STOP = 0.6f;
     const float I_LIMIT = 20.0f, DEAD_BAND = 2.0f;
 
-    int64_t c1_0 = c_enc_get(0);
-    int64_t c2_0 = c_enc_get(1);
+    int64_t c1_0 = c_enc_raw(0);
+    int64_t c2_0 = c_enc_raw(1);
     float syncI = 0.0f, syncLast = 0.0f;
     float maxSpeedActual = (float)C_LIM(maxSpeed, minSpeed, MAX_SPEED_LIMIT);
     float accEnc = target * 0.2f;
@@ -1374,8 +1387,8 @@ static int c_drive_straight(int forward, int minSpeed, int maxSpeed,
         if (dt <= 0.0f) dt = 0.005f;
         last = now;
 
-        int64_t c1 = c_enc_get(0) - c1_0;
-        int64_t c2 = c_enc_get(1) - c2_0;
+        int64_t c1 = c_enc_raw(0) - c1_0;
+        int64_t c2 = c_enc_raw(1) - c2_0;
         float traveled = ((float)c1 + (float)c2) / 2.0f;
         float absTraveled = traveled < 0 ? -traveled : traveled;
 
@@ -2015,10 +2028,10 @@ static mp_obj_t letu_encoder_brake(size_t n, const mp_obj_t *a)
     int backStep = (n > 1) ? (int)mp_obj_get_int(a[1]) : 1;
     int timeoutMs = (n > 2) ? (int)mp_obj_get_int(a[2]) : 20;
     int brakeSpeed = (int)C_LIM(-finalSpeed * 0.8f, -50.0f, 0.0f);
-    int64_t target = c_enc_get(0) - backStep;
+    int64_t target = c_enc_raw(0) - backStep;
     int64_t t0 = esp_timer_get_time();
     int64_t d;
-    while (((d = c_enc_get(0) - target) > 1 || d < -1) &&
+    while (((d = c_enc_raw(0) - target) > 1 || d < -1) &&
            (esp_timer_get_time() - t0) < (int64_t)timeoutMs * 1000) {
         c_run12(brakeSpeed, brakeSpeed);
         esp_rom_delay_us(1000);
@@ -2068,7 +2081,7 @@ static mp_obj_t letu_enc_motor_count(size_t n, const mp_obj_t *a)
     if (no < 1 || no > 4) return mp_const_none;
 
     lf_reset();
-    int64_t startEnc = c_enc_get(no - 1);
+    int64_t startEnc = c_enc_raw(no - 1);
     int64_t lastEncValue = startEnc;
     int stuck = 0;
     int64_t lastCtrl = esp_timer_get_time();
@@ -2079,7 +2092,7 @@ static mp_obj_t letu_enc_motor_count(size_t n, const mp_obj_t *a)
         if (now - lastCtrl < 10000) { esp_rom_delay_us(200); continue; }
         lastCtrl = now;
 
-        int64_t curr = c_enc_get(no - 1);
+        int64_t curr = c_enc_raw(no - 1);
         int pulseErr = (int)(target - (curr - startEnc));
 
         if (curr == lastEncValue) { if (++stuck >= 50) break; }
@@ -2090,13 +2103,13 @@ static mp_obj_t letu_enc_motor_count(size_t n, const mp_obj_t *a)
         if (abs(pulseErr) <= 24) {
             motor_apply(no, 0);
             c_wait_ms(60);
-            pulseErr = (int)(target - (c_enc_get(no - 1) - startEnc));
+            pulseErr = (int)(target - (c_enc_raw(no - 1) - startEnc));
             for (int k = 0; k < 3 && abs(pulseErr) > 6; k++) {
                 motor_apply(no, pulseErr > 0 ? 14 : -14);
                 c_wait_ms(30);
                 motor_apply(no, 0);
                 c_wait_ms(60);
-                pulseErr = (int)(target - (c_enc_get(no - 1) - startEnc));
+                pulseErr = (int)(target - (c_enc_raw(no - 1) - startEnc));
             }
             break;
         }
@@ -2124,125 +2137,95 @@ static mp_obj_t letu_enc_motor_count(size_t n, const mp_obj_t *a)
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_motor_count_obj, 4, 4, letu_enc_motor_count);
 
 /* ---------- 按周长算的转体角度（EncoderPID_TurnAngle） ---------- */
-/* 编码原地转角（C 闭环）。
- * 到位判据用“两轮净位移的较小值”，不是平均值：
- *   自转时两轮对称各走 target 计数，取 min 意味着两轮都到才算到；
- *   某一轮编码线松了/PCNT 丢了，min 不涨 → 立刻按“编码不动”停，
- *   绝不会像平均值那样只按一半计数判断，导致实际转过头一倍。
- * 五种出口都记进 s_td_*，屏幕「编码器」页标题栏和 letu.enc_turn_diag() 都能读到。 */
-static volatile int s_td_target = 0;
-static volatile int s_td_travel = 0;
-static volatile int s_td_ms = 0;
-static volatile int s_td_code = -1;    /* 0到位 1总超时 2编码不动 3来回摆动 4收敛超时 5超调刹停 */
-
-static int c_turn_travel(int c1, int c2)
-{
-    int a1 = abs(c1), a2 = abs(c2);
-    return (a1 < a2) ? a1 : a2;
-}
-
-static mp_obj_t letu_enc_turn_diag(void)
-{
-    mp_obj_t t[4];
-    t[0] = mp_obj_new_int(s_td_target);
-    t[1] = mp_obj_new_int(s_td_travel);
-    t[2] = mp_obj_new_int(s_td_ms);
-    t[3] = mp_obj_new_int(s_td_code);
-    return mp_obj_new_tuple(4, t);
-}
-static MP_DEFINE_CONST_FUN_OBJ_0(letu_enc_turn_diag_obj, letu_enc_turn_diag);
-
+/* 编码原地转角：逐行照搬 Arduino LetuEncoder::EncoderPID_TurnAngle。
+ * 唯一换算：闭环内部一律读原始计数 c_enc_raw()（等价 getenc_count），
+ * 不用带方向符号的快照 —— 自转时两轮一正一负，原始值相加才会抵消。 */
 static mp_obj_t letu_enc_turn_angle(size_t n, const mp_obj_t *a)
 {
-    float kp = (float)mp_obj_get_float(a[0]);
+    float KP = (float)mp_obj_get_float(a[0]);
     int maxSpeed = (int)mp_obj_get_int(a[1]);
     float angle = (float)mp_obj_get_float(a[2]);
-    float wheelD = (n > 3) ? (float)mp_obj_get_float(a[3]) : 5.6f;
+    float wheelDiameter = (n > 3) ? (float)mp_obj_get_float(a[3]) : 5.6f;
     float wheelbase = (n > 4) ? (float)mp_obj_get_float(a[4]) : 15.4f;
-    float encPR = (n > 5) ? (float)mp_obj_get_float(a[5]) : 1040.0f;
+    float encoderPerRotation = (n > 5) ? (float)mp_obj_get_float(a[5]) : 1040.0f;
     const float PI_F = 3.1415926f;
     const int MIN = 12, MAX = 100;
 
     lf_reset();
-    if (encPR <= 0.0f || wheelD <= 0.0f) { c_run12(0, 0); return mp_const_none; }
-    float cmPerEnc = (wheelD * PI_F) / encPR;
-    int target = (int)(fabsf((wheelbase * PI_F * angle / 360.0f) / cmPerEnc));
+    esp_rom_delay_us(100);
+    float cmPerEnc = (wheelDiameter * PI_F) / encoderPerRotation;
+    int target = (int)fabsf((wheelbase * PI_F * angle / 360.0f) / cmPerEnc);
     if (target < 1) { c_run12(0, 0); return mp_const_none; }
 
     int cw = angle > 0;
     if (maxSpeed < MIN) maxSpeed = MIN;
     if (maxSpeed > MAX) maxSpeed = MAX;
-    float acc = target * 0.2f, dec = target * 0.35f;
+    float acc = (float)target * 0.2f, dec = (float)target * 0.35f;
 
-    int64_t s1 = c_enc_get(0), s2 = c_enc_get(1);
-    float e = 0, i = 0, last = 0;
-    int64_t tStart = esp_timer_get_time();
-    int64_t lastMoveT = tStart;
-    int lastTravel = -1;
-    int travel = 0;
-    int code = 1;
+    int s1 = (int)c_enc_raw(0), s2 = (int)c_enc_raw(1);
+    float e = 0, i = 0, d = 0, last = 0;
 
-    /* 主行程：按 min(两轮) 判断是否已到 target */
     for (;;) {
+        int cur1, cur2, travel;
         c_abort_tick();
-        int64_t nowUs = esp_timer_get_time();
-        int c1 = (int)(c_enc_get(0) - s1);
-        int c2 = (int)(c_enc_get(1) - s2);
-        travel = c_turn_travel(c1, c2);
-        if (travel >= target) { code = 0; break; }
-        if (nowUs - tStart > 6000000) { code = 1; break; }
-        if (travel != lastTravel) { lastTravel = travel; lastMoveT = nowUs; }
-        else if (nowUs - lastMoveT > 400000) { code = 2; break; }
+        cur1 = (int)c_enc_raw(0) - s1;
+        cur2 = (int)c_enc_raw(1) - s2;
+        travel = (abs(cur1) + abs(cur2)) / 2;
+        if (travel >= target) break;
 
-        float speed;
-        if (travel < acc) speed = (float)MIN + (maxSpeed - MIN) * c_smooth((float)travel / acc);
-        else if (travel < target - dec) speed = (float)maxSpeed;
-        else speed = (float)MIN + (maxSpeed - MIN) * c_smooth((float)(target - travel) / dec);
-        speed = C_LIM(speed, (float)MIN, (float)MAX);
+        int speed = MIN;
+        float x;
+        if ((float)travel < acc) {
+            x = (float)travel / acc;
+            speed = MIN + (int)((float)(maxSpeed - MIN) * c_smooth(x));
+        } else if ((float)travel < (float)target - dec) {
+            speed = maxSpeed;
+        } else {
+            x = (float)(target - travel) / dec;
+            speed = MIN + (int)((float)(maxSpeed - MIN) * c_smooth(x));
+        }
+        speed = (int)C_LIM((float)speed, (float)MIN, (float)MAX);
 
-        e = (float)(c1 + c2);
+        e = (float)(cur1 + cur2);
         i = C_LIM(i + e * 0.002f, -1.0f, 1.0f);
-        float d = e - last;
+        d = e - last;
         last = e;
-        float corr = C_LIM(kp * e + 0.3f * i + 0.02f * d, -4.0f, 4.0f);
+        float corr = C_LIM(KP * e + 0.3f * i + 0.02f * d, -4.0f, 4.0f);
 
-        float L = cw ? speed : -speed;
-        float R = cw ? -speed : speed;
-        c_run12((int)(L - corr), (int)(R + corr));
+        int L = cw ? speed : -speed;
+        int R = cw ? -speed : speed;
+        c_run12(L - (int)corr, R + (int)corr);
         esp_rom_delay_us(1000);
     }
 
-    /* 到位收尾：只在“不足”时补，超调一律直接刹停 */
-    if (code == 0) {
-        int64_t tConv = esp_timer_get_time();
-        int flips = 0, prevSign = 0;
-        code = 4;
+    /* 到位校验：差速微调，|err|<=4 且稳定 200ms 收工（与原版一致） */
+    {
+        const float KPA = 1.5f;
+        int64_t stableT = 0;
         for (;;) {
             c_abort_tick();
-            if (esp_timer_get_time() - tConv > 2000000) break;
-            int c1 = (int)(c_enc_get(0) - s1);
-            int c2 = (int)(c_enc_get(1) - s2);
-            travel = c_turn_travel(c1, c2);
-            float err = (float)(travel - target);
-            if (err > (float)target * 0.25f) { code = 5; break; }   /* 超调过多：不再反打，直接停 */
-            if (fabsf(err) <= 4.0f) { code = 0; break; }
-            if (err > 0.0f) { code = 5; break; }                    /* 只要冲过头就停，宁可少补也不来回磨 */
-            int sgn = err > 0 ? 1 : -1;
-            if (prevSign != 0 && sgn != prevSign) { if (++flips >= 4) { code = 3; break; } }
-            prevSign = sgn;
-            float fix = C_LIM(-err * 2.0f, 4.0f, 20.0f);             /* 只往正方向补，速度下限 4 */
-            c_run12(cw ? (int)fix : -(int)fix, cw ? -(int)fix : (int)fix);
+            int cur1 = (int)c_enc_raw(0) - s1;
+            int cur2 = (int)c_enc_raw(1) - s2;
+            int travel = (abs(cur1) + abs(cur2)) / 2;
+            int err = travel - target;
+            int fix = (int)C_LIM((float)err * KPA, -15.0f, 15.0f);
+            if (abs(err) <= 4) {
+                if (stableT == 0) stableT = esp_timer_get_time();
+                else if (esp_timer_get_time() - stableT > 200000) break;
+                c_run12(0, 0);
+            } else {
+                stableT = 0;
+                int L = cw ? fix : -fix;
+                int R = cw ? -fix : fix;
+                c_run12(L, R);
+            }
             esp_rom_delay_us(2000);
         }
     }
-
     c_run12(0, 0);
-    s_td_target = target;
-    s_td_travel = travel;
-    s_td_ms = (int)((esp_timer_get_time() - tStart) / 1000);
-    s_td_code = code;
     return mp_const_none;
-}static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_turn_angle_obj, 3, 6, letu_enc_turn_angle);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_enc_turn_angle_obj, 3, 6, letu_enc_turn_angle);
 
 /* ---------- 编码直行 + 数路口（EncoderPID_move_Straightline_seeline） ---------- */
 static mp_obj_t letu_enc_line_junction(size_t n_args, const mp_obj_t *a)
@@ -2270,12 +2253,12 @@ static mp_obj_t letu_enc_line_junction(size_t n_args, const mp_obj_t *a)
     if (maxSpeedActual < spdMin) maxSpeedActual = spdMin;
     if (maxSpeedActual > 100) maxSpeedActual = 100;
 
-    int64_t startEnc1 = c_enc_get(0), startEnc2 = c_enc_get(1);
+    int64_t startEnc1 = c_enc_raw(0), startEnc2 = c_enc_raw(1);
 
     while (running && jc < target) {
         c_abort_tick();
-        int c1 = (int)(c_enc_get(0) - startEnc1);
-        int c2 = (int)(c_enc_get(1) - startEnc2);
+        int c1 = (int)(c_enc_raw(0) - startEnc1);
+        int c2 = (int)(c_enc_raw(1) - startEnc2);
         int lv = lf_val(lightID);
         int detected = daOrxiao ? (lv > yuzhi) : (lv < yuzhi);
         int64_t now = esp_timer_get_time();
@@ -2328,7 +2311,7 @@ static mp_obj_t letu_enc_straight_step(size_t n, const mp_obj_t *a)
     float kd = (float)mp_obj_get_float(a[4]);
     targetSpeed = (int)C_LIM((float)targetSpeed, 0.0f, 100.0f);
 
-    int e1 = (int)c_enc_get(0), e2 = (int)c_enc_get(1);
+    int e1 = (int)c_enc_raw(0), e2 = (int)c_enc_raw(1);
     int err = forward ? (e1 - e2) : (e2 - e1);
     s_sc_I = (int)C_LIM((float)(s_sc_I + err), -80.0f, 80.0f);
     int D = err - s_sc_errLast;
@@ -2363,7 +2346,7 @@ static mp_obj_t letu_enc_two_line(size_t n, const mp_obj_t *a)
     if (target < 1) target = 1;
 
     int errLast = 0, I = 0;
-    int64_t s1 = c_enc_get(0), s2 = c_enc_get(1);
+    int64_t s1 = c_enc_raw(0), s2 = c_enc_raw(1);
     int traveled = 0;
     int ACCEL = (int)(target * 0.25f);
     int DEC_START = (int)(target * 0.75f);
@@ -2393,8 +2376,8 @@ static mp_obj_t letu_enc_two_line(size_t n, const mp_obj_t *a)
         c_run12((int)(addSpeed + dirv), (int)(addSpeed - dirv));
         esp_rom_delay_us(1000);
 
-        int c1 = (int)(c_enc_get(0) - s1);
-        int c2 = (int)(c_enc_get(1) - s2);
+        int c1 = (int)(c_enc_raw(0) - s1);
+        int c2 = (int)(c_enc_raw(1) - s2);
         traveled = (c1 + c2) / 2;
     }
     c_run12(0, 0);
@@ -2639,7 +2622,7 @@ static mp_obj_t letu_gyro_straight(size_t n, const mp_obj_t *a)
         uni = 0;
     }
 
-    int64_t s1 = c_enc_get(0), s2 = c_enc_get(1);
+    int64_t s1 = c_enc_raw(0), s2 = c_enc_raw(1);
     int traveled = 0;
     int64_t lastCtrl = 0, t0 = esp_timer_get_time(), lastDt = t0;
     float filtYaw = c_yaw();
@@ -2661,8 +2644,8 @@ static mp_obj_t letu_gyro_straight(size_t n, const mp_obj_t *a)
 
         filtYaw = 0.2f * c_yaw() + 0.8f * filtYaw;
 
-        int c1 = (int)(c_enc_get(0) - s1);
-        int c2 = (int)(c_enc_get(1) - s2);
+        int c1 = (int)(c_enc_raw(0) - s1);
+        int c2 = (int)(c_enc_raw(1) - s2);
         traveled = (int)((dirSign * c1 + dirSign * c2) / 2.0f);
         int remaining = target - traveled;
 
@@ -2722,7 +2705,7 @@ static mp_obj_t letu_gyro_straight_until(size_t n_args, const mp_obj_t *a)
     float dirSign = forward ? 1.0f : -1.0f;
     int curSpeed = spdMin;
 
-    int64_t s1 = c_enc_get(0), s2 = c_enc_get(1);
+    int64_t s1 = c_enc_raw(0), s2 = c_enc_raw(1);
     int jc = 0, inJ = 0;
     int64_t lastJ = 0, lastCtrl = 0, t0 = esp_timer_get_time(), lastDt = t0;
 
@@ -2731,8 +2714,8 @@ static mp_obj_t letu_gyro_straight_until(size_t n_args, const mp_obj_t *a)
         int64_t now = esp_timer_get_time();
         if (now - t0 > 30000000) break;
 
-        int c1 = (int)(c_enc_get(0) - s1);
-        int c2 = (int)(c_enc_get(1) - s2);
+        int c1 = (int)(c_enc_raw(0) - s1);
+        int c2 = (int)(c_enc_raw(1) - s2);
         int traveled = (int)((dirSign * c1 + dirSign * c2) / 2.0f);
 
         if (now - lastCtrl >= 5000) {
@@ -3522,7 +3505,6 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_encoder_brake),     MP_ROM_PTR(&letu_encoder_brake_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_motor_count),   MP_ROM_PTR(&letu_enc_motor_count_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_turn_angle),    MP_ROM_PTR(&letu_enc_turn_angle_obj) },
-    { MP_ROM_QSTR(MP_QSTR_enc_turn_diag),     MP_ROM_PTR(&letu_enc_turn_diag_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_line_junction), MP_ROM_PTR(&letu_enc_line_junction_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_straight_step), MP_ROM_PTR(&letu_enc_straight_step_obj) },
     { MP_ROM_QSTR(MP_QSTR_enc_two_line),      MP_ROM_PTR(&letu_enc_two_line_obj) },
