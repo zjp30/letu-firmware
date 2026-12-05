@@ -57,29 +57,30 @@ def _push_cal():
 _DIR_FILE = "/motor_dir.json"
 
 
-def _dir_load():
-    """右轮(M2/M4)的 dir 位，和 setAllMotorDirections 的第 2 个参数同义：
-    0 = 反向位（镜像安装，物理上右轮正向，默认） / 1 = 正向位。"""
+def _dir_load(which=1):
+    """读 /motor_dir.json 里的“反向标记”，和屏幕「内置测试 → 马达 → 右轮反向」同一个字段：
+    0 = 正向（默认） / 1 = 反向。which: 0=左轮(M1/M3) / 1=右轮(M2/M4)。"""
     try:
         with open(_DIR_FILE) as f:
             d = json.load(f)
-        return 1 if d.get("right", 0) else 0
+        return 1 if d.get("right" if which else "left", 0) else 0
     except Exception:
         return 0
 
 
-def _dir_save(dirbit):
-    """dirbit 就是 dir 位，原样存，别再做反向换算（否则每次上电方向翻一次）。"""
-    dirbit = 1 if dirbit else 0
+def _dir_save(rev, which=1):
+    """rev 是“是否反向”（0/1），原样存，两项互不覆盖。"""
+    rev = 1 if rev else 0
+    key = "right" if which else "left"
     d = {}
     try:
         with open(_DIR_FILE) as f:
             d = json.load(f)
     except Exception:
         d = {}
-    if d.get("right", 0) == dirbit:
+    if d.get(key, 0) == rev:
         return
-    d["right"] = dirbit
+    d[key] = rev
     try:
         with open(_DIR_FILE, "w") as f:
             json.dump(d, f)
@@ -88,14 +89,19 @@ def _dir_save(dirbit):
 
 
 def setAllMotorDirections(m1, m2, m3, m4):
-    # 右侧两路镜像安装：dir=0 才是“右轮物理正向”，编码符号必须跟 dir 位配对
+    """m1..m4 是 dir 位（不是反向标记）。左轮正向位=1、右轮正向位=0（镜像安装）。
+    flash 里存的始终是“反向标记”，屏幕读的就是这一份。"""
     letu.dir(1, m1)
     letu.dir(2, m2)
     letu.dir(3, m3)
     letu.dir(4, m4)
+    # 编码符号跟 dir 位配对：dir=1 记正、dir=0 记负
+    letu.enc_sign(1, 1 if m1 else -1)
+    letu.enc_sign(3, 1 if m1 else -1)
     letu.enc_sign(2, 1 if m2 else -1)
     letu.enc_sign(4, 1 if m2 else -1)
-    _dir_save(m2)
+    _dir_save(0 if m1 else 1, 0)     # 左轮：dir=1 才是正向
+    _dir_save(1 if m2 else 0, 1)     # 右轮：dir=0 才是正向
 
 
 def setMotorDirection(motorNo, forward):
@@ -154,11 +160,15 @@ def motorControl(motorNo, speed):
 # 这台麦轮车右侧 M2/M4 是镜像安装：
 #   电机：方向位翻成反向（dir=0），代码里四路一律同号，物理上就是同向
 #   编码器：M2/M4 物理前进计数为负 -> 这里翻符号，让四路"前进都为正"
-# 实测：M1/M3 正 + M2/M4 负 = 前进；四路同号 = 原地自转（+263°/0.8s）
+# 实测：四路同号 = 四轮同向直行；左正右负（M1/M3 正 + M2/M4 负）= 原地自转
+# 注意：motorRun12 / _run12 / C 层 c_run12 里都不做任何方向取反，
+# 哪一路物理反装只靠 letu.dir()（方向位）+ letu.enc_sign() 配对来纠正。
 # 方向也从 flash 取：板载菜单改过右轮方向，程序里不写方向也照样生效
 _load_tune()
-_RV = _dir_load()
-setAllMotorDirections(1, 0 if _RV == 0 else 1, 1, 0 if _RV == 0 else 1)
+_LV = _dir_load(0)          # 左轮反向标记（0=正向）
+_RV = _dir_load(1)          # 右轮反向标记（0=正向）
+# flash 里存反标记，这里换算成 dir 位：左轮正向位=1、右轮正向位=0（镜像安装）
+setAllMotorDirections(0 if _LV else 1, 1 if _RV else 0, 0 if _LV else 1, 1 if _RV else 0)
 
 # ---------------- 蜂鸣器 ----------------
 def MC_SPEAKER(msec=100, times=1):
