@@ -1499,6 +1499,105 @@ static mp_obj_t letu_key_reset(void)
 static MP_DEFINE_CONST_FUN_OBJ_0(letu_key_reset_obj, letu_key_reset);
 
 /* letu.key_level(pin) -> 0/1，原始电平，调线时用 */
+/* ---------------- 超声波（HC-SR04 兼容，Trig/Echo 双引脚） ----------------
+ * 原来的计数逻辑住在 Python 的 encoder.py，生成一堆辅助代码；
+ * 这里改成固件里的两个函数，积木只输出一行调用：
+ *   letu.sonar(trig, echo)                        -> 距离 cm（超时 -1.0）
+ *   letu.sonar_cnt(trig, echo, th, ms)            -> 配置并清零，返回 0
+ *   letu.sonar_cnt(0, 0, 0, 0)                    -> 测一次并返回累计计数
+ */
+static int s_us_trig = -1;
+static int s_us_echo = -1;
+static float s_us_th = 20.0f;
+static int s_us_interval = 0;
+static int s_us_count = 0;
+static bool s_us_active = false;
+static int64_t s_us_last_seen = 0;
+static int64_t s_us_last_cnt = 0;
+
+static float us_measure_cm(int trig, int echo)
+{
+    if (trig <= 0 || echo <= 0 || trig == echo) return -1.0f;
+    gpio_set_direction((gpio_num_t)trig, GPIO_MODE_OUTPUT);
+    gpio_set_direction((gpio_num_t)echo, GPIO_MODE_INPUT);
+    gpio_set_pull_mode((gpio_num_t)echo, GPIO_PULLDOWN_ONLY);
+
+    gpio_set_level((gpio_num_t)trig, 0);
+    esp_rom_delay_us(2);
+    gpio_set_level((gpio_num_t)trig, 1);
+    esp_rom_delay_us(12);
+    gpio_set_level((gpio_num_t)trig, 0);
+
+    int64_t t0 = esp_timer_get_time();
+    while (gpio_get_level((gpio_num_t)echo) == 0) {
+        if (esp_timer_get_time() - t0 > 30000) return -1.0f;
+    }
+    int64_t s = esp_timer_get_time();
+    while (gpio_get_level((gpio_num_t)echo) == 1) {
+        if (esp_timer_get_time() - s > 30000) return -1.0f;
+    }
+    int64_t e = esp_timer_get_time();
+    int us = (int)(e - s);
+    if (us <= 0) return -1.0f;
+    return (float)us / 58.0f;
+}
+
+static mp_obj_t letu_sonar(size_t n_args, const mp_obj_t *args)
+{
+    (void)n_args;
+    float cm = us_measure_cm((int)mp_obj_get_int(args[0]),
+                             (int)mp_obj_get_int(args[1]));
+    return mp_obj_new_float(cm);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_sonar_obj, 2, 2, letu_sonar);
+
+static mp_obj_t letu_sonar_cnt(size_t n_args, const mp_obj_t *args)
+{
+    int trig = (n_args > 0) ? (int)mp_obj_get_int(args[0]) : 0;
+    int echo = (n_args > 1) ? (int)mp_obj_get_int(args[1]) : 0;
+
+    if (trig > 0 && echo > 0) {
+        s_us_trig = trig;
+        s_us_echo = echo;
+        if (n_args > 2) {
+            float th = (float)mp_obj_get_float(args[2]);
+            if (th > 0) s_us_th = th;
+        }
+        s_us_interval = (n_args > 3) ? (int)mp_obj_get_int(args[3]) : 0;
+        s_us_count = 0;
+        s_us_active = false;
+        s_us_last_seen = 0;
+        s_us_last_cnt = 0;
+        gpio_set_direction((gpio_num_t)trig, GPIO_MODE_OUTPUT);
+        gpio_set_direction((gpio_num_t)echo, GPIO_MODE_INPUT);
+        gpio_set_pull_mode((gpio_num_t)echo, GPIO_PULLDOWN_ONLY);
+        return mp_obj_new_int(0);
+    }
+    if (s_us_trig <= 0 || s_us_echo <= 0) return mp_obj_new_int(0);
+
+    float cm = us_measure_cm(s_us_trig, s_us_echo);
+    if (cm < 0) cm = 180.0f;          /* 超时按最远处理 */
+
+    int64_t now = esp_timer_get_time() / 1000;
+    if (cm < s_us_th) {
+        if (!s_us_active) {
+            bool ok = (s_us_interval == 0) || (s_us_last_cnt == 0) ||
+                      ((now - s_us_last_cnt) >= s_us_interval);
+            if (ok) {
+                s_us_count++;
+                s_us_last_cnt = now;
+            }
+            s_us_active = true;
+        }
+        s_us_last_seen = now;
+    } else if (s_us_active && (now - s_us_last_seen) > 50) {
+        s_us_active = false;          /* 连续 50ms 看不到才认为离开 */
+        s_us_last_seen = 0;
+    }
+    return mp_obj_new_int(s_us_count);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(letu_sonar_cnt_obj, 0, 4, letu_sonar_cnt);
+
 static mp_obj_t letu_key_level(mp_obj_t pin_in)
 {
     key_init_once();
@@ -1546,6 +1645,9 @@ static const mp_rom_map_elem_t letu_globals[] = {
     { MP_ROM_QSTR(MP_QSTR_gyro_dlpf),    MP_ROM_PTR(&letu_gyro_dlpf_obj) },
     { MP_ROM_QSTR(MP_QSTR_gyro_bias),    MP_ROM_PTR(&letu_gyro_bias_obj) },
     { MP_ROM_QSTR(MP_QSTR_gyro_bias_update), MP_ROM_PTR(&letu_gyro_bias_update_obj) },
+
+    { MP_ROM_QSTR(MP_QSTR_sonar),        MP_ROM_PTR(&letu_sonar_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sonar_cnt),    MP_ROM_PTR(&letu_sonar_cnt_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_beep),        MP_ROM_PTR(&letu_beep_obj) },
     { MP_ROM_QSTR(MP_QSTR_selftest),    MP_ROM_PTR(&letu_selftest_obj) },
