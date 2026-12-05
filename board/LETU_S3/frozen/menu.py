@@ -1127,14 +1127,15 @@ def _mdir_load(which=0):
 def _mdir_apply(lu, lrev, rrev):
     """下发左右轮方向（编码计数符号一起翻），并把两侧状态写进 flash。"""
     try:
+        # 左轮：正向位=dir 1 / 反向位=dir 0；右轮镜像安装，正向位=dir 0 / 反向位=dir 1
         lu.dir(1, 0 if lrev else 1)
         lu.dir(3, 0 if lrev else 1)
-        lu.dir(2, 0 if rrev else 1)
-        lu.dir(4, 0 if rrev else 1)
+        lu.dir(2, 1 if rrev else 0)
+        lu.dir(4, 1 if rrev else 0)
         lu.enc_sign(1, -1 if lrev else 1)
         lu.enc_sign(3, -1 if lrev else 1)
-        lu.enc_sign(2, -1 if rrev else 1)
-        lu.enc_sign(4, -1 if rrev else 1)
+        lu.enc_sign(2, 1 if rrev else -1)
+        lu.enc_sign(4, 1 if rrev else -1)
     except Exception:
         pass
     try:

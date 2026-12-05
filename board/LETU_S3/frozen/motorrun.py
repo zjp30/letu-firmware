@@ -58,7 +58,8 @@ _DIR_FILE = "/motor_dir.json"
 
 
 def _dir_load():
-    """右轮(M2/M4)方向：0=正向（dir=0 + 编码取反），1=反向。存在 /motor_dir.json。"""
+    """右轮(M2/M4)的 dir 位，和 setAllMotorDirections 的第 2 个参数同义：
+    0 = 反向位（镜像安装，物理上右轮正向，默认） / 1 = 正向位。"""
     try:
         with open(_DIR_FILE) as f:
             d = json.load(f)
@@ -67,17 +68,18 @@ def _dir_load():
         return 0
 
 
-def _dir_save(rev):
-    # 只改右侧这一项，别把菜单里设的左轮方向冲掉
+def _dir_save(dirbit):
+    """dirbit 就是 dir 位，原样存，别再做反向换算（否则每次上电方向翻一次）。"""
+    dirbit = 1 if dirbit else 0
     d = {}
     try:
         with open(_DIR_FILE) as f:
             d = json.load(f)
     except Exception:
         d = {}
-    if d.get("right", 0) == rev:
+    if d.get("right", 0) == dirbit:
         return
-    d["right"] = 1 if rev else 0
+    d["right"] = dirbit
     try:
         with open(_DIR_FILE, "w") as f:
             json.dump(d, f)
@@ -86,24 +88,22 @@ def _dir_save(rev):
 
 
 def setAllMotorDirections(m1, m2, m3, m4):
-    # 右侧两路镜像安装：dir=0 才是“右轮正向”，所以 m2 直接决定右轮方向并写 flash
+    # 右侧两路镜像安装：dir=0 才是“右轮物理正向”，编码符号必须跟 dir 位配对
     letu.dir(1, m1)
     letu.dir(2, m2)
     letu.dir(3, m3)
     letu.dir(4, m4)
-    rev = 0 if m2 else 1
-    letu.enc_sign(2, -1 if rev == 0 else 1)
-    letu.enc_sign(4, -1 if rev == 0 else 1)
-    _dir_save(rev)
+    letu.enc_sign(2, 1 if m2 else -1)
+    letu.enc_sign(4, 1 if m2 else -1)
+    _dir_save(m2)
 
 
 def setMotorDirection(motorNo, forward):
     letu.dir(motorNo, forward)
     if motorNo == 2 or motorNo == 4:
-        rev = 0 if forward else 1
-        letu.enc_sign(2, -1 if rev == 0 else 1)
-        letu.enc_sign(4, -1 if rev == 0 else 1)
-        _dir_save(rev)
+        letu.enc_sign(2, 1 if forward else -1)
+        letu.enc_sign(4, 1 if forward else -1)
+        _dir_save(forward)
 
 
 # ---------------- 起步速度（最小 PWM 补偿） ----------------
