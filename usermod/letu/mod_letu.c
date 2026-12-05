@@ -1515,43 +1515,63 @@ static bool s_us_active = false;
 static int64_t s_us_last_seen = 0;
 static int64_t s_us_last_cnt = 0;
 
+/* GPIO39~42 在 ESP32-S3 上默认是 JTAG（MTCK/MTDO/MTDI/MTMS），上电时 IO_MUX
+ * 还挂着 JTAG 功能，只调 gpio_set_direction 改的是 GPIO 矩阵那一边，实际读不到
+ * 外部电平。必须走 gpio_config 把 IO_MUX 一起切回 GPIO 功能。 */
+static void us_prepare(int trig, int echo)
+{
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << trig) | (1ULL << echo),
+        .mode         = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,   /* 和 Arduino 的 pinMode 一样浮空 */
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+    gpio_set_direction((gpio_num_t)trig, GPIO_MODE_OUTPUT);
+    gpio_set_direction((gpio_num_t)echo, GPIO_MODE_INPUT);
+    gpio_set_level((gpio_num_t)trig, 0);
+    esp_rom_delay_us(50);
+}
+
 static float us_measure_cm(int trig, int echo)
 {
     if (trig <= 0 || echo <= 0 || trig == echo) return -1.0f;
 
-    /* 复位后重配，避免这个脚上电时被 JTAG/USB 之类的默认功能占着 */
-    gpio_reset_pin((gpio_num_t)trig);
-    gpio_reset_pin((gpio_num_t)echo);
-    gpio_set_direction((gpio_num_t)trig, GPIO_MODE_OUTPUT);
-    gpio_set_direction((gpio_num_t)echo, GPIO_MODE_INPUT);
-    gpio_set_pull_mode((gpio_num_t)echo, GPIO_PULLDOWN_ONLY);
-    gpio_set_level((gpio_num_t)trig, 0);
+    us_prepare(trig, echo);
 
-    /* 上一次的回波还没结束（模块没接好会一直是高），先等它落下来 */
-    {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        /* 上一次的回波还没结束（模块没接好会一直是高），先等它落下来 */
         int64_t w0 = esp_timer_get_time();
         while (gpio_get_level((gpio_num_t)echo) == 1) {
-            if (esp_timer_get_time() - w0 > 5000) return -1.0f;
+            if (esp_timer_get_time() - w0 > 8000) break;
         }
-    }
+        esp_rom_delay_us(5);
 
-    esp_rom_delay_us(2);
-    gpio_set_level((gpio_num_t)trig, 1);
-    esp_rom_delay_us(12);
-    gpio_set_level((gpio_num_t)trig, 0);
+        /* Trig 触发：拉低 2us，保持高 10us，再拉低 */
+        gpio_set_level((gpio_num_t)trig, 0);
+        esp_rom_delay_us(2);
+        gpio_set_level((gpio_num_t)trig, 1);
+        esp_rom_delay_us(10);
+        gpio_set_level((gpio_num_t)trig, 0);
 
-    int64_t t0 = esp_timer_get_time();
-    while (gpio_get_level((gpio_num_t)echo) == 0) {
-        if (esp_timer_get_time() - t0 > 40000) return -1.0f;
+        int64_t t0 = esp_timer_get_time();
+        int64_t t_up = 0, t_dn = 0;
+        while (esp_timer_get_time() - t0 < 30000) {       /* 30ms 内等上升沿 */
+            if (gpio_get_level((gpio_num_t)echo) == 1) { t_up = esp_timer_get_time(); break; }
+        }
+        if (t_up) {
+            while (esp_timer_get_time() - t_up < 40000) { /* 高电平最长 40ms（约 686cm） */
+                if (gpio_get_level((gpio_num_t)echo) == 0) { t_dn = esp_timer_get_time(); break; }
+            }
+            if (t_dn > t_up) {
+                float cm = (float)(t_dn - t_up) / 58.0f;
+                if (cm >= 0.5f) return cm;
+            }
+        }
+        esp_rom_delay_us(20000);                          /* 失败等 20ms 再试一次 */
     }
-    int64_t s = esp_timer_get_time();
-    while (gpio_get_level((gpio_num_t)echo) == 1) {
-        if (esp_timer_get_time() - s > 40000) return -1.0f;
-    }
-    int64_t e = esp_timer_get_time();
-    int us = (int)(e - s);
-    if (us <= 0) return -1.0f;
-    return (float)us / 58.0f;
+    return -1.0f;
 }
 
 static mp_obj_t letu_sonar(size_t n_args, const mp_obj_t *args)
@@ -1580,9 +1600,7 @@ static mp_obj_t letu_sonar_cnt(size_t n_args, const mp_obj_t *args)
         s_us_active = false;
         s_us_last_seen = 0;
         s_us_last_cnt = 0;
-        gpio_set_direction((gpio_num_t)trig, GPIO_MODE_OUTPUT);
-        gpio_set_direction((gpio_num_t)echo, GPIO_MODE_INPUT);
-        gpio_set_pull_mode((gpio_num_t)echo, GPIO_PULLDOWN_ONLY);
+        us_prepare(trig, echo);
         return mp_obj_new_int(0);
     }
     if (s_us_trig <= 0 || s_us_echo <= 0) return mp_obj_new_int(0);
