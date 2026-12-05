@@ -37,6 +37,8 @@ HOLD_ABORT_MS = 600
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
+YAW_POLL_MS = 40       # 陀螺仪页统一采样节拍：内置测试“陀螺仪”和“看Yaw”都用它，读数快慢一致
+
 # 固件级"长按中断"：letu.abort(True) 让 C 侧那个高优先级任务开始盯 BOOT 脚，
 # 按住约 800ms 调 mp_sched_keyboard_interrupt()，正在跑的任务当场抛 KeyboardInterrupt。
 try:
@@ -1284,7 +1286,7 @@ def gyro_yaw():
         oled.ctext("YAW %6.1f" % yaw, 2, 39, 1, 12)
         oled.ctext("TMP %6.1f" % tp, 2, 51, 1, 12)
         oled.show()
-        time.sleep_ms(40)
+        time.sleep_ms(YAW_POLL_MS)
 
 
 def calib_bias():
@@ -1341,7 +1343,7 @@ def show_yaw():
         oled.ctext("GZ", 2, 42, 1, 12)
         oled.ctext("%.2f" % gz, 52, 42, 1, 12)
         oled.show()
-        time.sleep_ms(40)
+        time.sleep_ms(YAW_POLL_MS)
 
 
 FLIP_FILE = "/gyro_flip.txt"
