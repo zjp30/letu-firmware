@@ -2501,9 +2501,12 @@ static mp_obj_t letu_gyro_turn(size_t n_args, const mp_obj_t *a)
         float targetRate = kp * angleErr + ki * integ + kd * deriv;
         targetRate = C_LIM(targetRate, -rateLimit, rateLimit);
 
-        /* 最小转速只为克服死区：离目标还远才给 */
+        /* 最小转速只为克服死区：离目标还远才给。
+         * 方向必须按 angleErr 判（不是 targetAngle）：
+         * 转过目标后 angleErr 已经变号，若还按 targetAngle 抬最小转速，
+         * 会把它强行拉回原方向，超调就永远回不来。 */
         if (absErr > 12.0f) {
-            if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE) targetRate = MIN_TURN_RATE; }
+            if (angleErr > 0) { if (targetRate < MIN_TURN_RATE) targetRate = MIN_TURN_RATE; }
             else { if (targetRate > -MIN_TURN_RATE) targetRate = -MIN_TURN_RATE; }
         }
         lastErr = angleErr;
@@ -2604,8 +2607,9 @@ static mp_obj_t letu_gyro_turn_wheel(size_t n, const mp_obj_t *a)
         float targetRate = kp * angleErr + ki * integ + kd * deriv;
         targetRate = C_LIM(targetRate, -rateLimit, rateLimit);
 
+        /* 同 gyro_turn：最小转速方向按 angleErr 判，超调才能回退 */
         if (absErr > 12.0f) {
-            if (targetAngle > 0) { if (targetRate < MIN_TURN_RATE) targetRate = MIN_TURN_RATE; }
+            if (angleErr > 0) { if (targetRate < MIN_TURN_RATE) targetRate = MIN_TURN_RATE; }
             else { if (targetRate > -MIN_TURN_RATE) targetRate = -MIN_TURN_RATE; }
         }
         lastErr = angleErr;
