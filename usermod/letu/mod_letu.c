@@ -1248,13 +1248,9 @@ static uint32_t s_abort_cnt;
 static void c_abort_tick(void)
 {
     if ((++s_abort_cnt & 0x3F) != 0) return;
-    mp_handle_pending(false);
-    if (MP_STATE_VM(mp_pending_exception) != MP_OBJ_NULL) {
-        c_run12(0, 0);
-        mp_obj_t exc = MP_STATE_VM(mp_pending_exception);
-        MP_STATE_VM(mp_pending_exception) = MP_OBJ_NULL;
-        nlr_raise(exc);
-    }
+    /* 有 pending 的 KeyboardInterrupt 时这里会直接 longjmp 抛出；
+     * 电机已在 abort_monitor 里先停掉（长按 BOOT 600ms）。 */
+    mp_handle_pending(true);
 }
 
 
@@ -2147,6 +2143,9 @@ static void abort_monitor(void *arg)
             hold += 10;
             if (hold >= ABORT_HOLD_MS) {
                 hold = 0;
+                /* C 端长循环里解释器不跑，先把电机停掉再抛中断 */
+                motor_apply(1, 0);
+                motor_apply(2, 0);
                 mp_sched_keyboard_interrupt();
             }
         } else {
