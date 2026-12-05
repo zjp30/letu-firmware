@@ -133,6 +133,47 @@ def _redraw(show=True):
         pass
 
 
+def _draw_lines(s):
+    for ln in sorted(_lines):
+        txt, center = _lines[ln]
+        y = (int(ln) - 1) * 12
+        if y < 0 or y > 52:
+            continue
+        if center:
+            try:
+                w = s.cwidth(txt, 12)
+            except Exception:
+                w = 6 * len(txt)
+            x = (_W - w) // 2
+            if x < 0:
+                x = 0
+        else:
+            x = 0
+        s.ctext(txt, x, y, 1, 12)
+
+
+def _redraw_line(ln):
+    """只重画第 ln 行，并且只把这 12 像素对应的 2 页刷到屏上。
+    数值型显示（超声波、编码器）高频刷新时用它，比整屏快很多。"""
+    s = screen()
+    if s is None:
+        return
+    try:
+        y = (int(ln) - 1) * 12
+        if y < 0 or y > 52:
+            return
+        s.fill_rect(0, y, _W, 12, 0)
+        for k, a in _ops:
+            _blit(k, a)
+        _draw_lines(s)
+        try:
+            s.show_pages(y // 8, (y + 11) // 8)
+        except Exception:
+            s.show()
+    except Exception:
+        pass
+
+
 # ---------------- 行文本 ----------------
 def text(s, line=1):
     """在第 line 行显示文字 s（字符串）。"""
@@ -140,7 +181,7 @@ def text(s, line=1):
         _lines[int(line)] = (str(s), False)
     except Exception:
         return
-    _redraw()
+    _redraw_line(line)
 
 
 def text_center(s, line=1):
@@ -149,7 +190,7 @@ def text_center(s, line=1):
         _lines[int(line)] = (str(s), True)
     except Exception:
         return
-    _redraw()
+    _redraw_line(line)
 
 
 def flush():
