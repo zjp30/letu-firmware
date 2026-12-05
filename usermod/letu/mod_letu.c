@@ -13,6 +13,7 @@
 #include "py/mpstate.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -906,10 +907,24 @@ static void letu_sensor_task(void *arg)
     }
 }
 
+/* 上电/换进程时按菜单存的 /gyro_flip.txt 定 Z 轴方向：
+   '1' = 倒置 -> s_gz_inv = false，'0' = 正装 -> s_gz_inv = true。
+   这样米思齐程序里即使没放“陀螺仪初始化”块，yaw 方向也和屏幕（看Yaw）一致。 */
+static void gyro_dir_from_file(void)
+{
+    FILE *f = fopen("/gyro_flip.txt", "r");
+    if (f == NULL) return;
+    int c = fgetc(f);
+    fclose(f);
+    if (c == '1') s_gz_inv = false;
+    else if (c == '0') s_gz_inv = true;
+}
+
 static void sensor_task_start(void)
 {
     if (s_task_started) return;
     s_task_started = true;
+    gyro_dir_from_file();
     adc_init_once();
     xTaskCreatePinnedToCore(letu_sensor_task, "letu_sen", 4096, NULL, 10, NULL, 0);
 }
