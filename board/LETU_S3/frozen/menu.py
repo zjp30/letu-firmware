@@ -691,6 +691,28 @@ def ble_download():
     return None
 
 
+def _bt_mac():
+    """蓝牙 MAC 后两字节，显示成 LETU_xxxx（和米思齐里认板子用的名字一致）。"""
+    try:
+        import bluetooth
+        b = bluetooth.BLE()
+        try:
+            if not b.active():
+                b.active(True)
+        except Exception:
+            pass
+        m = b.config("mac")
+        return "LETU_%02X%02X" % (m[4], m[5])
+    except Exception:
+        pass
+    try:
+        import machine
+        u = machine.unique_id()
+        return "LETU_%02X%02X" % (u[4], u[5])
+    except Exception:
+        return "LETU_----"
+
+
 def sys_info():
     import os, sys, gc
     free = 0
@@ -707,7 +729,7 @@ def sys_info():
         ram = "Flash8M RAM%dk" % (heap // 1024)
     return MsgPage(["LetuRobot S3 N8R2",
                     ram,
-                    "MPY %s" % sys.version.split()[1][:7],
+                    _bt_mac(),
                     "余量 %dKB" % free])
 
 
