@@ -37,7 +37,18 @@ HOLD_ABORT_MS = 600
 
 KEYS = None            # run() 里创建的按键实例，供 run_task() 清状态
 
-YAW_POLL_MS = 40       # 陀螺仪页统一采样节拍：内置测试“陀螺仪”和“看Yaw”都用它，读数快慢一致
+SENSOR_MS = 5          # C 层 core0 采样周期（letu.SENSOR_MS）：yaw 每 5ms 积分更新一次
+YAW_POLL_MS = 40       # 屏幕刷新节拍 = 8 个采样周期；内置测试「陀螺仪」与「看Yaw」共用同一节拍
+                       # 两页都用 ticks 补偿做固定周期，实际刷新间隔不随页面绘制耗时漂移
+
+
+def _yaw_tick(t0):
+    """陀螺仪页收尾统一走这里：把本轮补足到 YAW_POLL_MS。
+
+    读数是 C 层 5ms 快照，页面绘制再快也不缩短节拍、再慢也不错拍，
+    所以「内置测试→陀螺仪」和「修改数据→看Yaw」的数值更新速度完全一致。"""
+    used = time.ticks_diff(time.ticks_ms(), t0)
+    time.sleep_ms(YAW_POLL_MS - used if used < YAW_POLL_MS else 1)
 
 # 固件级"长按中断"：letu.abort(True) 让 C 侧那个高优先级任务开始盯 BOOT 脚，
 # 按住约 800ms 调 mp_sched_keyboard_interrupt()，正在跑的任务当场抛 KeyboardInterrupt。
@@ -1299,6 +1310,7 @@ def gyro_yaw():
     letu.yaw_reset(0.0)
     import math
     while True:
+        t0 = time.ticks_ms()          # 固定节拍起点：本页与「看Yaw」刷新间隔一致
         key = KEYS.poll() if KEYS else None
         if key == "back":
             return None
@@ -1319,7 +1331,7 @@ def gyro_yaw():
         oled.ctext("YAW %6.1f" % yaw, 2, 39, 1, 12)
         oled.ctext("TMP %6.1f" % tp, 2, 51, 1, 12)
         oled.show()
-        time.sleep_ms(YAW_POLL_MS)
+        _yaw_tick(t0)
 
 
 def calib_bias():
@@ -1360,6 +1372,7 @@ def show_yaw():
     letu.yaw_reset(0.0)
     tag = "倒置" if inv else "正装"
     while True:
+        t0 = time.ticks_ms()          # 与内置测试「陀螺仪」同一固定节拍
         key = KEYS.poll() if KEYS else None
         if key == "back":
             return None
@@ -1376,7 +1389,7 @@ def show_yaw():
         oled.ctext("GZ", 2, 42, 1, 12)
         oled.ctext("%.2f" % gz, 52, 42, 1, 12)
         oled.show()
-        time.sleep_ms(YAW_POLL_MS)
+        _yaw_tick(t0)
 
 
 FLIP_FILE = "/gyro_flip.txt"
