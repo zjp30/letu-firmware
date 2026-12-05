@@ -101,3 +101,36 @@ class SR09:
             return i2c.scan()
         except Exception:
             return []
+
+
+# ---------------- 模块级接口（米思齐积木直接调这几行） ----------------
+_OBJ = {}
+
+
+def _get(addr=0x74):
+    m = _OBJ.get(addr)
+    if m is None:
+        m = SR09(addr)
+        _OBJ[addr] = m
+    return m
+
+
+def dist_cm(addr=0x74):
+    try:
+        return _get(addr).dist_cm()
+    except Exception:
+        return -1
+
+
+def dist_mm(addr=0x74):
+    try:
+        return _get(addr).dist_mm()
+    except Exception:
+        return -1
+
+
+def temp(addr=0x74):
+    try:
+        return _get(addr).temp()
+    except Exception:
+        return -1.0
