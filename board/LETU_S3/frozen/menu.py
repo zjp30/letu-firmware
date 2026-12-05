@@ -1056,68 +1056,148 @@ def light_menu():
         ("B组光值", icon_light, lambda: light_view(1)),
     ], "光电测试", lambda: "BLE " + _ble_state())
 
-def motor_test():
-    """内置测试 → 马达：先提示悬空，确定后四电机 0→100→0→-100→0 循环，四宫格速度条。
+_MDIR_FILE = "/motor_dir.json"
 
-    速度沿斜坡走（每 50ms 变 4），一个完整周期约 5 秒。确定键中途复位归零，长按返回。"""
+
+def _mdir_load():
+    """右轮（M2/M4）方向：0=正向（dir=0，编码计数取反补偿），1=反向。"""
+    try:
+        import json
+        with open(_MDIR_FILE) as f:
+            d = json.load(f)
+        return 1 if d.get("right", 0) else 0
+    except Exception:
+        return 0
+
+
+def _mdir_apply(lu, rev):
+    """下发右轮方向（编码计数符号一起翻），并把结果写进 flash。"""
+    try:
+        lu.dir(2, 0 if rev else 1)
+        lu.dir(4, 0 if rev else 1)
+        lu.enc_sign(2, -1 if rev else 1)
+        lu.enc_sign(4, -1 if rev else 1)
+    except Exception:
+        pass
+    try:
+        import json
+        with open(_MDIR_FILE, "w") as f:
+            json.dump({"right": 1 if rev else 0}, f)
+    except Exception:
+        pass
+
+
+def _mdir_page(rev):
+    """右轮方向页：上下键直接切换正向/反向（立刻生效并存 flash），确定或长按返回。"""
     lu = _letu()
-    if lu is None:
-        return MsgPage(["没有 letu 模块", "固件不对"])
-    MsgPage(["电机自动测试", "请把小车悬空", "确定开始", "长按返回"]).draw(oled)
     while True:
+        oled.fill(0)
+        _title("右轮方向", "OK返回")
+        s = "反向" if rev else "正向"
+        oled.ctext_c(s, 20, 1, 16)
+        oled.ctext_c("编码计数同向", 44, 1, 12)
+        oled.show()
+        key = KEYS.poll() if KEYS else None
+        if key == "back" or key == "ok":
+            return rev
+        if key == "up" or key == "dn":
+            rev = 0 if rev else 1
+            if lu is not None:
+                _mdir_apply(lu, rev)
+            beep("press")
+        time.sleep_ms(50)
+
+
+def motor_menu():
+    """内置测试 → 马达：四宫格两项 —— 1 右轮反向、2 运动测试。
+
+    上下键移光标，单击确定进入，长按返回。"""
+    rev = _mdir_load()
+    sel = 0
+    while True:
+        oled.fill(0)
+        _title("马达", "OK进")
+        _grid2x2()
+        cx, cy = _cell_xy(0)
+        if sel == 0:
+            oled.rect(cx, cy, 62, 24, 1)
+        lw0 = oled.cwidth("右轮", 12)
+        oled.ctext("右轮", cx + (62 - lw0) // 2, cy + 1, 1, 12)
+        s = "反向" if rev else "正向"
+        oled.ctext(s, cx + (62 - oled.cwidth(s, 12)) // 2, cy + 12, 1, 12)
+        cx2, cy2 = _cell_xy(1)
+        if sel == 1:
+            oled.rect(cx2, cy2, 62, 24, 1)
+        lw = oled.cwidth("运动测试", 12)
+        oled.ctext("运动测试", cx2 + (62 - lw) // 2, cy2 + 6, 1, 12)
+        oled.show()
         key = KEYS.poll() if KEYS else None
         if key == "back":
             return None
-        if key == "ok":
-            break
-        time.sleep_ms(20)
-    # 和 motorrun 保持同一套方向：M1/M3 正向、M2/M4 反向（右侧镜像安装）
-    try:
-        lu.dir(1, 1)
-        lu.dir(2, 0)
-        lu.dir(3, 1)
-        lu.dir(4, 0)
-    except Exception:
-        pass
-    beep("press")
+        if key == "up" or key == "dn":
+            sel = 1 - sel
+        elif key == "ok":
+            if sel == 0:
+                rev = _mdir_page(rev)
+            else:
+                motor_test()
+        time.sleep_ms(50)
+
+
+def motor_test():
+    """内置测试 → 马达 → 运动测试：四宫格速度条，0→100→0→-100→0 循环。
+
+    进页面先停在 0（提示悬空），单击确定开始跑；跑起来后单击确定=速度归 0 重来，长按返回。"""
+    lu = _letu()
+    if lu is None:
+        return MsgPage(["没有 letu 模块", "固件不对"])
+    _mdir_apply(lu, _mdir_load())
     spd = 0
     step = 4
     ph = 0          # 0 正向升 / 1 正向降 / 2 反向升 / 3 反向降
+    run = False
     try:
         while True:
             key = KEYS.poll() if KEYS else None
             if key == "back":
                 break
-            if key == "ok":                  # 单击确定：速度归 0 重新来一遍（长按才退出）
-                spd = 0
-                ph = 0
-            if ph == 0:
-                spd += step
-                if spd >= 100:
-                    spd = 100
-                    ph = 1
-            elif ph == 1:
-                spd -= step
-                if spd <= 0:
-                    spd = 0
-                    ph = 2
-            elif ph == 2:
-                spd -= step
-                if spd <= -100:
-                    spd = -100
-                    ph = 3
-            else:
-                spd += step
-                if spd >= 0:
+            if key == "ok":
+                if run:
                     spd = 0
                     ph = 0
+                else:
+                    run = True
+                    beep("press")
+            if run:
+                if ph == 0:
+                    spd += step
+                    if spd >= 100:
+                        spd = 100
+                        ph = 1
+                elif ph == 1:
+                    spd -= step
+                    if spd <= 0:
+                        spd = 0
+                        ph = 2
+                elif ph == 2:
+                    spd -= step
+                    if spd <= -100:
+                        spd = -100
+                        ph = 3
+                else:
+                    spd += step
+                    if spd >= 0:
+                        spd = 0
+                        ph = 0
+            else:
+                spd = 0
             for m in range(1, 5):
                 try:
                     lu.motor(m, spd)
                 except Exception:
                     pass
             oled.fill(0)
-            _title("马达测试", "%d%%" % spd)
+            _title("马达测试", "%d%%" % spd if run else "OK开始")
             _grid2x2()
             for i in range(4):
                 cx, cy = _cell_xy(i)
@@ -1770,7 +1850,7 @@ def run():
             ("编码器", icon_data, enc_test),
             ("陀螺仪", icon_info, gyro_yaw),
             ("光电", icon_light, light_menu),
-            ("马达", icon_play, motor_test),
+            ("马达", icon_play, motor_menu),
         ], "内置测试", lambda: "BLE " + _ble_state()),
         "data": GridView([
             ("陀螺仪", icon_info, gyro_page),
