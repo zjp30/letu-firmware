@@ -93,42 +93,32 @@ def update():
 
 
 # ---------------- HC-SR04（Trig / Echo 引脚） ----------------
-_PINS = {}
+# 时序在 C 层 letu.sonar()/letu.sonar_cnt() 里做（GPIO 轮询，us 级），
+# 这里只做类型转换和兜底，积木生成代码永远只有一行 letu_sensor.xxx(...)。
 
-
-def _pins(trig, echo):
-    key = (int(trig), int(echo))
-    p = _PINS.get(key)
-    if p is None:
-        t = machine.Pin(key[0], machine.Pin.OUT, value=0)
-        e = machine.Pin(key[1], machine.Pin.IN)
-        p = (t, e)
-        _PINS[key] = p
-    return p
-
-
-def sonar_us(trig, echo, timeout_us=11020):
+def sonar_cm(trig, echo):
     try:
-        t, e = _pins(trig, echo)
-        t.value(0)
-        time.sleep_us(2)
-        t.value(1)
-        time.sleep_us(10)
-        t.value(0)
-        return machine.time_pulse_us(e, 1, timeout_us)
+        import letu
+        d = letu.sonar(int(trig), int(echo))
+        return -1 if d < 0 else int(d + 0.5)
     except Exception:
         return -1
 
 
-def sonar_cm(trig, echo):
-    us = sonar_us(trig, echo)
-    if us < 0:
-        return -1
-    return int(us / 58.0 + 0.5)
-
-
 def sonar_mm(trig, echo):
-    us = sonar_us(trig, echo)
-    if us < 0:
+    try:
+        import letu
+        d = letu.sonar(int(trig), int(echo))
+        return -1 if d < 0 else int(d * 10 + 0.5)
+    except Exception:
         return -1
-    return int(us * 0.17 + 0.5)
+
+
+def sonar_cnt(trig=0, echo=0, th=20, interval=0):
+    """触发/读取共用：trig>0 时配置引脚+阈值+最小间隔并清零，返回 0；
+    trig=0 时测一次并返回累计计数（边沿触发，离开需连续 50ms 检测不到）。"""
+    try:
+        import letu
+        return letu.sonar_cnt(int(trig), int(echo), float(th), int(interval))
+    except Exception:
+        return 0
