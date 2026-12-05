@@ -540,7 +540,7 @@ static bool  s_gyro_ok = false;
 static int   s_gyro_err = 0;       /* init 失败时的 i2c 错误码 */
 static int   s_last_i2c_err = 0;   /* 最近一次 cmd_begin 返回码 */
 static uint8_t s_gyro_who = 0;
-static bool  s_gz_inv = false;     /* false=正装(yaw=-raw) / true=倒置(yaw=+raw)，与 /gyro_flip.txt 一致 */
+static bool  s_gz_inv = true;      /* true=倒置(yaw=+raw，本车默认) / false=正装(yaw=-raw)，与 /gyro_flip.txt 一致 */
 static float s_gbias[3] = {0.0f, 0.0f, 0.0f};
 static float s_yaw_raw = 0.0f;     /* 未 invert 的积分角 */
 static int64_t s_mpu_last_us = 0;

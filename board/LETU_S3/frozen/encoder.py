@@ -34,9 +34,9 @@ def InitI2C(freq=400000):
     return _i2c
 
 
-def InitGyro(invert=False, dlpf=0):
+def InitGyro(invert=True, dlpf=0):
     """对应 Arduino 里的 mpu.begin()：0 成功 / -1 whoami 不对 / -2 i2c 不通
-    invert=False 正装（和 C 层 s_gz_inv 默认、屏幕默认、积木默认一致）"""
+    invert=True 倒置（本车默认，yaw=+raw），与 C 层 s_gz_inv、屏幕、积木默认一致"""
     InitI2C()
     r = letu.gyro_init(1 if invert else 0, dlpf)
     # core0 的采样任务只在第一次访问编码器/光电时创建，这里主动触发一次，
@@ -51,7 +51,7 @@ def InitGyro(invert=False, dlpf=0):
 
 
 _gyro_ready = False
-_gyro_invert = False
+_gyro_invert = True
 
 _FLIP_FILE = "/gyro_flip.txt"
 

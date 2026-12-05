@@ -1379,7 +1379,7 @@ def show_yaw():
 
 
 FLIP_FILE = "/gyro_flip.txt"
-_FLIP = False          # 文件读不到时的兜底缓存，保证本机切换至少当场生效
+_FLIP = True           # 文件读不到时的兜底：本车默认倒置（gyro_invert(1)）
 
 
 def gyro_flipped():
